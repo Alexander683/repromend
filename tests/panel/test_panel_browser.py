@@ -846,7 +846,7 @@ def test_mascot_does_not_cover_or_block_the_draft_link(
         )
         assert overlaps, "o robô não ficou sobre o abrir rascunho; teste não prova nada"
 
-        # Sobre o conteúdo ele fica translúcido e o clique atravessa.
+        # Sobre o conteúdo ele fica opaco, na frente, e o clique atravessa.
         style = panel_page.evaluate(
             """() => ({
               opacity: getComputedStyle(document.querySelector('#mascot svg')).opacity,
@@ -854,7 +854,7 @@ def test_mascot_does_not_cover_or_block_the_draft_link(
                 .pointerEvents,
             })"""
         )
-        assert float(style["opacity"]) <= 0.3
+        assert style["opacity"] == "1"
         assert style["pointerEvents"] == "none"
 
         draft.click()

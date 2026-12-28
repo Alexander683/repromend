@@ -1818,22 +1818,12 @@
       filter: brightness(1.5);
     }
 
-    /* Na tela do incidente o robô patrulha sobre a linha do tempo: translúcido
-       e com o clique atravessando, ele não esconde texto nem bloqueia links
-       (ex.: "abrir rascunho"). Nas outras telas segue opaco e clicável. */
-    body:has(main#incidents:not(.hide)) #mascot svg,
-    body:has(main#incidents:not(.hide)) #mascot .bubble {
-      opacity: .25;
-    }
-
+    /* Na tela do incidente o robô passa na frente da linha do tempo, com o clique
+       atravessando para não bloquear links (ex.: "abrir rascunho"). Nas outras
+       telas é clicável. */
     body:has(main#incidents:not(.hide)) #mascot button,
     body:has(main#incidents:not(.hide)) #mascot .bubble {
       pointer-events: none;
-    }
-
-    body:has(main#incidents:not(.hide)) #mascot:focus-within svg,
-    body:has(main#incidents:not(.hide)) #mascot:focus-within .bubble {
-      opacity: 1;
     }
 
     /* Reações e comportamentos raros. */
