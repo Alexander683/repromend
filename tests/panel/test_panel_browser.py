@@ -879,6 +879,16 @@ def test_token_usage_tile_and_warning(panel_page: Page, panel_url: str, api_gate
         expect(panel_page.locator("#status")).to_contain_text("Tokens no mês")
         expect(panel_page.locator("#status")).to_contain_text("900.000")
         expect(panel_page.locator("#token-warning")).to_contain_text("90% do limite mensal")
+        expect(panel_page.locator("#token-warning")).to_contain_text("só um aviso")
+        status["token_usage"] = {
+            **status["token_usage"],
+            "total_tokens": 1_200_000,
+            "percent": 120,
+            "level": "over",
+            "blocking": True,
+        }
+        api_gate.override_json("/api/status", status)
+        expect(panel_page.locator("#token-warning")).to_contain_text("não é mais chamado")
         status["token_usage"] = {**status["token_usage"], "percent": 10, "level": "ok"}
         api_gate.override_json("/api/status", status)
         expect(panel_page.locator("#token-warning")).to_be_hidden()

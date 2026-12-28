@@ -6,7 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
-- Monthly token usage on the panel and in `GET /api/status` (`token_usage`), with warnings for an optional `REPROMEND_MONTHLY_TOKEN_BUDGET` (80% and 100%) and for provider rate limits. Advisory only.
+- Monthly token usage on the panel and in `GET /api/status` (`token_usage`), with warnings for an optional `REPROMEND_MONTHLY_TOKEN_BUDGET` (80% and 100%) and for provider rate limits. Advisory by default.
+- Optional `REPROMEND_TOKEN_BUDGET_BLOCK=true` stops calling the model once the monthly token budget is reached.
 - Expanded secret & session hardening: URI credential stripping for PostgreSQL/Redis/AMQP/MongoDB, regex redaction & scanning for API keys/tokens/JWTs/PEM keys, expanded sensitive session headers (`X-Supabase-Key`, `X-Custom-JWT`, `X-Refresh`, `X-CSRF`), global secret scrubbing across healing/PR/CLI error paths, guardrail & PR secret blocking, per-request CSP script nonces (removing `'unsafe-inline'` from `script-src`), Windows NTFS ACL restriction on `settings.json`, and **Bloquear sessão** button in `/ui`.
 - Marker legend panels (`? Marcadores`) and hover tooltips across **Atividade ao vivo**, **Ciclo / Linha do Tempo**, **Calendário**, and **Verificações de segurança** explaining every status dot, pulsing beacon, arrow, and time delta.
 - Read-only Scope & Triage Simulator (`daemon/simulator.py`, `POST /api/simulate`, and Home simulator tool) to test routing, AST context, external triage, and traversal blocking with 0 LLM tokens.

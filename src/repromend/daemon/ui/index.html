@@ -5719,7 +5719,10 @@
         parts.push(t.level === "over"
           ? `O limite mensal de tokens foi ultrapassado: ${fmtTokens(t.total_tokens)} de ${fmtTokens(t.budget)}.`
           : `O consumo de tokens está em ${t.percent}% do limite mensal.`);
-        parts.push("Os ciclos continuam rodando: este é só um aviso.");
+        if (!t.blocking) parts.push("Os ciclos continuam rodando: este é só um aviso.");
+        else if (t.level === "over") {
+          parts.push("O modelo não é mais chamado até o mês virar ou o limite aumentar.");
+        } else parts.push("Ao atingir o limite, o modelo deixa de ser chamado.");
       }
       if (t?.rate_limited_at) {
         parts.push(`O provedor do modelo recusou uma chamada por limite de uso ${ago(now - t.rate_limited_at)}.`);

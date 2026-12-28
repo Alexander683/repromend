@@ -25,6 +25,7 @@ from repromend.daemon.sandbox.runner import SandboxRunner
 from repromend.daemon.scope.ast_mapper import build_scope_context, match_agent_for_file
 from repromend.daemon.state_dir import protect_state_dir, state_problem
 from repromend.daemon.storage import EventStore, load_event_file
+from repromend.daemon.token_usage import TokenBudgetExceeded
 from repromend.daemon.triage import triage_event
 from repromend.daemon.vcs.github_pr import GitHubPRCreator
 from repromend.daemon.vcs.pr_commenter import CommentResult, post_report
@@ -381,7 +382,11 @@ def replay(
         progress=lambda step, data: store.append_progress(event.event_id, step, data),
     )
 
-    outcome = orchestrator.heal(event=event, sandbox_cfg=config.sandbox, context=context)
+    try:
+        outcome = orchestrator.heal(event=event, sandbox_cfg=config.sandbox, context=context)
+    except TokenBudgetExceeded as exc:
+        typer.echo(f"Erro: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     typer.echo(f"Resultado: status={outcome.status} | iterações={outcome.iterations_used}")
 
     pr_result = None
