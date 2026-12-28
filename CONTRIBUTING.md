@@ -28,6 +28,10 @@ playwright install chromium
 pytest -q tests/panel
 ```
 
+### Updating Ruff
+
+The Ruff version is pinned in the `dev` extra of `pyproject.toml`, so that CI and your machine format the code the same way. To update it, change the pinned version, reinstall with `pip install -e ".[sdk,daemon,dev]"`, run `ruff format .` and `ruff check .`, and make a single commit with the new version and the reformatted files.
+
 ## What runs on your PR
 
 Every PR, including from a fork, goes through the same checks. They run without access to secrets and with read-only permissions.
