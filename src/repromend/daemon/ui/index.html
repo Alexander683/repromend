@@ -1818,22 +1818,12 @@
       filter: brightness(1.5);
     }
 
-    /* Na tela do incidente o robô patrulha sobre a linha do tempo: translúcido
-       e com o clique atravessando, ele não esconde texto nem bloqueia links
-       (ex.: "abrir rascunho"). Nas outras telas segue opaco e clicável. */
-    body:has(main#incidents:not(.hide)) #mascot svg,
-    body:has(main#incidents:not(.hide)) #mascot .bubble {
-      opacity: .25;
-    }
-
+    /* Na tela do incidente o robô passa na frente da linha do tempo, com o clique
+       atravessando para não bloquear links (ex.: "abrir rascunho"). Nas outras
+       telas é clicável. */
     body:has(main#incidents:not(.hide)) #mascot button,
     body:has(main#incidents:not(.hide)) #mascot .bubble {
       pointer-events: none;
-    }
-
-    body:has(main#incidents:not(.hide)) #mascot:focus-within svg,
-    body:has(main#incidents:not(.hide)) #mascot:focus-within .bubble {
-      opacity: 1;
     }
 
     /* Reações e comportamentos raros. */
@@ -5729,7 +5719,10 @@
         parts.push(t.level === "over"
           ? `O limite mensal de tokens foi ultrapassado: ${fmtTokens(t.total_tokens)} de ${fmtTokens(t.budget)}.`
           : `O consumo de tokens está em ${t.percent}% do limite mensal.`);
-        parts.push("Os ciclos continuam rodando: este é só um aviso.");
+        if (!t.blocking) parts.push("Os ciclos continuam rodando: este é só um aviso.");
+        else if (t.level === "over") {
+          parts.push("O modelo não é mais chamado até o mês virar ou o limite aumentar.");
+        } else parts.push("Ao atingir o limite, o modelo deixa de ser chamado.");
       }
       if (t?.rate_limited_at) {
         parts.push(`O provedor do modelo recusou uma chamada por limite de uso ${ago(now - t.rate_limited_at)}.`);
