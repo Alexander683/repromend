@@ -31,6 +31,10 @@ _OWN_ENTRIES = {
     "proactive",
     "settings.json",
     "settings.tmp",
+    "webhooks.json",
+    "webhooks.tmp",
+    # Início automático, também em ~/.repromend.
+    "autostart.json",
     # A memória das aplicações (workspace.py), quando o estado é o ~/.repromend.
     "apps.json",
 }

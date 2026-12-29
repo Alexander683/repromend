@@ -23,6 +23,25 @@ from repromend.schemas.events import CommandExecution, SandboxResult
 # Mesmo código de saída do `timeout` do coreutils, para quem já lê esse padrão.
 TIMEOUT_EXIT_CODE = 124
 
+# De cada comando fica só o fim da saída (de stdout e de stderr): um teste que imprime sem
+# parar encheria a memória do daemon.
+MAX_OUTPUT_BYTES = 1_000_000
+
+
+def exec_tail(container: Container, command: list[str]) -> tuple[int, bytes, bytes]:
+    """Roda `command` no container e devolve o código de saída e o fim de cada saída."""
+    api = container.client.api
+    exec_id = api.exec_create(container.id, command)["Id"]
+    kept = (bytearray(), bytearray())
+    for chunks in api.exec_start(exec_id, stream=True, demux=True):
+        for buffer, chunk in zip(kept, chunks, strict=True):
+            if chunk:
+                buffer.extend(chunk)
+                if len(buffer) > 2 * MAX_OUTPUT_BYTES:
+                    del buffer[:-MAX_OUTPUT_BYTES]
+    out, err = (bytes(buffer[-MAX_OUTPUT_BYTES:]) for buffer in kept)
+    return api.exec_inspect(exec_id)["ExitCode"], out, err
+
 
 def container_user() -> str | None:
     """Usuário do container da aplicação: o mesmo do host, quando o host é POSIX.
@@ -203,8 +222,11 @@ class SandboxRunner:
         commit_sha: str,
         patches: dict[str, str],
     ) -> None:
+        # Sem --no-hardlinks, num clone do mesmo disco o Git não copia os objetos: cria links
+        # para os do repositório original. O container monta o clone com escrita, e o código
+        # que roda nele poderia corromper o histórico da aplicação.
         subprocess.run(
-            ["git", "clone", "--quiet", str(self.repo_path), str(workspace)],
+            ["git", "clone", "--quiet", "--no-hardlinks", str(self.repo_path), str(workspace)],
             check=True,
         )
         if commit_sha.startswith("-"):  # o evento já valida; aqui é defesa em profundidade
@@ -301,15 +323,15 @@ class SandboxRunner:
     ) -> CommandExecution:
         """Executa um comando no container, limitado a `timeout_seconds`.
 
-        O Docker não tem limite de tempo para `exec_run`. Estourado o limite, o container é
+        O Docker não tem limite de tempo para `exec`. Estourado o limite, o container é
         derrubado (a sandbox é descartável), o que encerra o exec pendente, e a etapa falha
         com o código 124.
         """
         started = time.monotonic()
         pool = ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(container.exec_run, cmd=["sh", "-lc", command], demux=True)
+        future = pool.submit(exec_tail, container, ["sh", "-lc", command])
         try:
-            exit_code, output = future.result(timeout=timeout_seconds)
+            exit_code, raw_out, raw_err = future.result(timeout=timeout_seconds)
         except FutureTimeoutError:
             try:
                 container.kill()
@@ -325,12 +347,11 @@ class SandboxRunner:
             )
         pool.shutdown(wait=False)
         duration = round(time.monotonic() - started, 3)
-        raw_out, raw_err = output or (b"", b"")
         return CommandExecution(
             command=command,
             exit_code=exit_code,
-            stdout=(raw_out or b"").decode("utf-8", errors="replace"),
-            stderr=(raw_err or b"").decode("utf-8", errors="replace"),
+            stdout=raw_out.decode("utf-8", errors="replace"),
+            stderr=raw_err.decode("utf-8", errors="replace"),
             duration_seconds=duration,
         )
 

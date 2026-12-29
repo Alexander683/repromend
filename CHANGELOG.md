@@ -5,6 +5,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.1.0]
+
+### Security
+- The sandbox clone no longer shares Git object files with your repository. When both were on the same disk, code running in the sandbox could overwrite them and corrupt the history of the original repository.
+- Every request body is limited to 1 MB before the token is checked. A client without the token could make the daemon read a body of any size into memory. The webhooks keep their own 5 MB limit.
+- The daemon keeps only the last 1 MB of stdout and of stderr from each sandbox command. A test that never stopped printing could exhaust its memory.
+- `/docs`, `/redoc` and `/openapi.json` are gone: they answered without the token.
+- API keys and JWTs in the request path are redacted by the SDK and by the daemon, as they already were in the query, headers and body.
+- Errors while reading `agent-scope.yaml` or a saved event are cleaned of credentials before they reach the timeline, and `GET /incidents` returns at most 200 incidents.
+
+### Added
+- The web panel is available in English and Portuguese. It follows the browser language, and a switch next to the theme selector changes it. Diagnoses and error messages written by the daemon are still in Portuguese.
+- Desktop notifications on Windows, macOS and Linux when an incident ends, with no webhook and no change to your project. Choose when they appear in **Connections, This computer**, or with `REPROMEND_DESKTOP_NOTIFICATIONS` (`results`, `all` or `off`).
+- `repromend autostart enable`, `disable` and `status`: the daemon starts without a window when you sign in, and is reopened if it crashes.
+- **Connections, Incoming webhooks**: save the GitHub and Sentry secrets on the panel, see the latest deliveries and how each one ended, and send a signed test delivery. The environment variables still work.
+- `python -m repromend` runs the same command line as `repromend`.
+
+### Changed
+- Alerts are sent again, up to twice, when the receiver is unreachable or answers 429 or 5xx. Slack and Discord webhook URLs now receive the format each one expects.
+- `repromend alert-test` also uses the webhook saved on the panel.
+- The panel shows the full version number.
+- Desktop notifications are on by default. Set `REPROMEND_DESKTOP_NOTIFICATIONS=off` to turn them off.
+
+### Fixed
+- A pull request audit started by a webhook no longer fails when its commits are already in the local repository and the remote cannot be reached.
+- The mascot can be clicked on the incident screen again, without covering the links under it.
+
 ## [1.0.0]
 
 First stable release, for Python ASGI applications tested with `pytest`. From here on, `agent-scope.yaml`, the CLI, the environment variables and the SDK follow Semantic Versioning: a breaking change needs a new major version.

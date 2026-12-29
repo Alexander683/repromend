@@ -15,7 +15,7 @@ Em vez de expor o repositório inteiro para um agente genérico, você designa *
 
 ---
 
-## Status — v1.0.0, estável para Python
+## Status — v1.1.0, estável para Python
 
 O ciclo completo já rodou num incidente real do ERP piloto (Python/FastAPI + PostgreSQL): o SDK capturou o erro, o agente do módulo reproduziu o bug num teste que falhava (RED), a correção passou em lint, reprodução, testes unitários e de contrato na sandbox (GREEN) e o rascunho do PR foi gerado. Na [demo](examples/demo/), o mesmo ciclo abriu um PR real no GitHub, com o teste de regressão e a correção.
 
@@ -37,8 +37,8 @@ O que existe hoje:
 - **Modo proativo em PRs (`repromend audit-pr`):** audita o diff de um Pull Request por módulo usando a memória de invariantes e testes de borda na sandbox antes do merge, pela CLI, por webhook do GitHub ou por GitHub Action reutilizável ([`examples/proactive/`](examples/proactive/README.pt-BR.md)).
 - **Triagem de falhas externas:** timeout, limite de requisições (HTTP 429), provedor fora do ar, acesso bloqueado e banco inacessível (como um Supabase gratuito pausado) não são tratados como bug: viram um diagnóstico com a ação a tomar, sem modelo, sandbox nem PR.
 - **Entrega:** PR no GitHub com o teste de regressão e o patch, ou rascunho local em modo *dry-run*.
-- **Alertas:** um aviso por incidente (falha externa, correção pronta, correção que não passou ou erro no ciclo) por webhook, com o texto pronto para mensagem.
-- **Painel (`/ui`):** dashboard ao vivo, lista filtrada de incidentes, ciclo RED/GREEN, saída de cada comando da sandbox, trocas com o modelo, aba Conexões e rascunho do PR, atualizado a cada 2 s.
+- **Alertas:** um aviso por incidente (falha externa, correção pronta, correção que não passou ou erro no ciclo) por notificação no computador e por webhook (inclusive Slack e Discord), com o texto pronto para mensagem.
+- **Painel (`/ui`):** dashboard ao vivo, lista filtrada de incidentes, ciclo RED/GREEN, saída de cada comando da sandbox, trocas com o modelo, aba Conexões e rascunho do PR, atualizado a cada 2 s, em português ou inglês.
 
 ---
 
@@ -65,7 +65,7 @@ repromend/
 ├── examples/demo/                         # Demo: API de estoque com bug proposital
 ├── examples/erp/                          # agent-scope.yaml, Dockerfile e Compose de exemplo para um ERP
 ├── examples/proactive/                    # Exemplo de uso da GitHub Action reutilizável do modo proativo
-├── scripts/check_panel.mjs                # Valida a sintaxe do JavaScript inline do painel
+├── scripts/check_panel.mjs                # Confere o JavaScript do painel e se todo texto tem tradução
 ├── scripts/smoke_test_runner.py           # Smoke test direto do Docker SandboxRunner
 ├── scripts/pixel_repromend.py             # Gera a animação do topo deste README
 ├── src/repromend/                         # Código-fonte (schemas, sdk e daemon)
@@ -325,13 +325,25 @@ external_services:
 
 A triagem roda antes da escolha do agente: uma falha externa no cliente HTTP ou na sessão do banco é avisada mesmo que nenhum agente cuide daquele arquivo. Cada serviço gera um aviso por cooldown, por mais vezes que a falha se repita. Para desligar as regras prontas e ficar só com as suas, use `builtin_external_rules: false`.
 
-Para receber os avisos, aponte `REPROMEND_ALERT_WEBHOOK_URL` para um receptor (n8n, Make, Zapier ou um sistema seu, que podem repassar para WhatsApp, Telegram ou e-mail), ou preencha os alertas na aba Conexões. O daemon faz um `POST` com JSON a cada desfecho: `external`, `fixed`, `not_fixed` ou `error`. O campo `text` já vem pronto para mensagem, `action` diz o que fazer e `panel_url` abre o incidente (com `REPROMEND_PUBLIC_URL`). Com `REPROMEND_ALERT_TOKEN`, o pedido leva `Authorization: Bearer <token>`. Para conferir o receptor:
+**No seu computador:** o daemon mostra uma notificação do sistema no fim de cada incidente, sem webhook e sem mudar o seu projeto. Ajuste em **Conexões, Este computador** ou com `REPROMEND_DESKTOP_NOTIFICATIONS` (`results`, `all` ou `off`). Num container, elas não aparecem.
+
+**Em outro lugar:** aponte `REPROMEND_ALERT_WEBHOOK_URL` para um receptor (Slack, Discord, n8n, Make, Zapier ou um sistema seu, que podem repassar para WhatsApp, Telegram ou e-mail), ou preencha os alertas na aba Conexões. O daemon faz um `POST` com JSON a cada desfecho: `external`, `fixed`, `not_fixed` ou `error`. O campo `text` já vem pronto para mensagem, `action` diz o que fazer e `panel_url` abre o incidente (com `REPROMEND_PUBLIC_URL`). Com `REPROMEND_ALERT_TOKEN`, o pedido leva `Authorization: Bearer <token>`. Slack e Discord recebem só o texto, no formato deles. Um envio que falha é tentado mais duas vezes. Para conferir o receptor:
 
 ```powershell
-repromend alert-test   # envia um alerta de exemplo para REPROMEND_ALERT_WEBHOOK_URL
+repromend alert-test   # envia um alerta de exemplo para o webhook configurado
 ```
 
-O `alert-test` lê só as variáveis de ambiente; o que foi salvo no painel se testa pelo botão da aba Conexões.
+O `alert-test` usa o webhook salvo no painel ou o do ambiente. A aba Conexões tem um botão que faz o mesmo.
+
+### Abrir com o computador
+
+```powershell
+repromend autostart enable --repo "C:\caminho\do\seu-app"
+```
+
+O daemon abre agora, sem janela, e de novo toda vez que você entra no computador. Se cair, é reaberto. Ele escuta só em `127.0.0.1` e não pede administrador: usa uma entrada `Run` do registro no Windows, um serviço de usuário do systemd no Linux e um LaunchAgent no macOS. `repromend autostart status` mostra a situação e `repromend autostart disable` desliga.
+
+Salve as chaves na aba **Conexões** do painel: variáveis definidas só num terminal não chegam a um daemon aberto assim. Depois do login, ele espera o Docker por até 5 minutos antes do primeiro ciclo. O log é `~/.repromend/daemon.log`, ou `journalctl --user -u repromend` no Linux.
 
 ### Outros comandos
 
@@ -354,20 +366,21 @@ Rodar o mesmo incidente de novo com PR real não falha por "branch já existe": 
 
 Além de rodar `repromend audit-pr` pela CLI ou pela GitHub Action reutilizável ([`examples/proactive/`](examples/proactive/README.pt-BR.md)), o daemon pode receber webhooks de Pull Request direto em `POST /webhooks/github`:
 
-1. Defina `REPROMEND_GITHUB_WEBHOOK_SECRET` no ambiente do daemon (sem ela, `POST /webhooks/github` fica desligada e responde `404`).
+1. Salve um segredo em **Conexões, Webhooks recebidos** (o painel pode gerar um) ou defina `REPROMEND_GITHUB_WEBHOOK_SECRET` no ambiente do daemon (sem ele, `POST /webhooks/github` fica desligada e responde `404`).
 2. Configure o webhook no repositório do GitHub:
    - **Payload URL:** `https://<seu-dominio>/webhooks/github`
    - **Content type:** `application/json`
-   - **Secret:** o mesmo valor de `REPROMEND_GITHUB_WEBHOOK_SECRET` (validado por HMAC-SHA256 em `X-Hub-Signature-256`; corpo limitado a 5 MB e sem uso de `REPROMEND_TOKEN`)
+   - **Secret:** exatamente o mesmo valor (validado por HMAC-SHA256 em `X-Hub-Signature-256`; corpo limitado a 5 MB e sem uso de `REPROMEND_TOKEN`)
    - **Events:** marque só **Pull requests** (`opened`, `synchronize` e `reopened` disparam auditoria para agentes com `proactive.enabled: true` e `proactive.trigger_on_pr: true`; `ping` responde `200`, outros eventos respondem `202 ignored`)
 3. Ative `proactive.enabled: true` nos agentes desejados do `agent-scope.yaml` e configure `GITHUB_REPO` (ou pelo painel) para que eventos de outros repositórios sejam ignorados.
 4. **Exposição na internet:** o GitHub precisa alcançar essa rota pela internet. Coloque o daemon atrás de um proxy reverso com HTTPS que exponha **só** `/webhooks/github` — **nunca** exponha o painel (`/ui`, `/api/*`) nem `/events`.
+5. Clique em **Testar** em **Webhooks recebidos** para mandar uma entrega assinada. A mesma tela lista as últimas entregas e como cada auditoria terminou.
 
 ### Recebendo erros do Sentry
 
 O daemon também pode receber webhooks de erro direto do Sentry (SaaS ou self-hosted, pela Integration Platform) em `POST /ingest/sentry`, sem precisar instalar o middleware ASGI do ReproMend:
 
-1. Defina `REPROMEND_SENTRY_WEBHOOK_SECRET` no ambiente do daemon com o **Client Secret** da integração no Sentry (sem ela, `POST /ingest/sentry` fica desligada e responde `404`).
+1. Salve o **Client Secret** da integração do Sentry em **Conexões, Webhooks recebidos** ou defina `REPROMEND_SENTRY_WEBHOOK_SECRET` no ambiente do daemon (sem ele, `POST /ingest/sentry` fica desligada e responde `404`).
 2. Aponte a **Webhook URL** da integração do Sentry para `https://<seu-dominio>/ingest/sentry` e habilite webhooks de erro ou alerta de issue (`Sentry-Hook-Signature` é validada por HMAC-SHA256 sobre o corpo bruto, limitado a 5 MB).
 3. Só eventos que trazem uma exceção com stack trace entram no pipeline; os demais respondem `202 ignored`. Antes de gravar qualquer coisa em disco, o daemon redige cabeçalhos, query e corpo sensíveis, remove credenciais/query de URLs, mascara dados pessoais na mensagem e na requisição e recusa caminhos absolutos ou com `..`.
 4. **Exposição na internet:** se o Sentry precisar alcançar o daemon pela internet, exponha **só** `/ingest/sentry` atrás de um proxy reverso com HTTPS — **nunca** exponha `/ui`, `/api/*` nem `/events`.

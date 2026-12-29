@@ -10,7 +10,6 @@ from repromend import __version__
 from repromend.daemon import api
 
 ROOT = Path(__file__).parents[1]
-SHORT = ".".join(__version__.split(".")[:2])
 
 
 def test_api_reports_the_package_version() -> None:
@@ -19,6 +18,6 @@ def test_api_reports_the_package_version() -> None:
 
 def test_panel_and_docs_show_the_current_version() -> None:
     panel = (ROOT / "src/repromend/daemon/ui/index.html").read_text(encoding="utf-8")
-    assert f'<span class="brand-version">v{SHORT}</span>' in panel
+    assert f'<span class="brand-version">v{__version__}</span>' in panel
     for readme in ("README.md", "README.pt-BR.md"):
         assert f"## Status — v{__version__}," in (ROOT / readme).read_text(encoding="utf-8")

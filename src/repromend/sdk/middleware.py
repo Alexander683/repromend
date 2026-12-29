@@ -18,7 +18,7 @@ from repromend.sdk._capture import SEND_TIMEOUT as SEND_TIMEOUT
 from repromend.sdk._capture import EventReporter, enabled_from_env
 from repromend.sdk._capture import exception_causes as exception_causes
 from repromend.sdk._capture import exception_info as exception_info
-from repromend.sdk.sanitizer import redact_body, redact_value
+from repromend.sdk.sanitizer import redact_body, redact_secret_patterns, redact_value
 
 logger = logging.getLogger("repromend.sdk")
 
@@ -89,7 +89,7 @@ class ReproMendMiddleware(EventReporter):
 
         request_ctx = RequestContext(
             method=scope.get("method", "UNKNOWN"),
-            path=scope.get("path", "/"),
+            path=redact_secret_patterns(scope.get("path", "/")),
             query_params=redact_value(query_params, self.redact_fields),
             headers=redact_value(headers, self.redact_fields),
             body=redact_body(parsed_body, self.redact_fields),

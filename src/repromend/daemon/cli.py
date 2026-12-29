@@ -18,7 +18,7 @@ import yaml
 from pydantic import ValidationError
 
 from repromend import __version__
-from repromend.daemon import alerts, doctor
+from repromend.daemon import alerts, autostart, desktop, doctor
 from repromend.daemon.auth import TOKEN_ENV, configured_token, is_loopback_host, token_problem
 from repromend.daemon.orchestrator.loop import HealingOrchestrator, HealingStatus
 from repromend.daemon.preflight import repo_problem
@@ -241,6 +241,8 @@ def serve(
     # O daemon lê as duas ao ser importado, aqui ou no processo que o --reload cria.
     os.environ[REPO_ENV] = str(repo)
     os.environ[STATE_ENV] = str(workspace.state_dir)
+    # É o endereço que uma notificação abre no clique.
+    os.environ[desktop.LOCAL_URL_ENV] = f"http://{shown}:{port}"
     uvicorn.run("repromend.daemon.api:app", host=host, port=port, reload=reload)
 
 
@@ -497,16 +499,108 @@ def replay(
 
 @app.command("alert-test")
 def alert_test() -> None:
-    """Envia um alerta de exemplo para REPROMEND_ALERT_WEBHOOK_URL (confere o receptor)."""
+    """Envia um alerta de exemplo para o webhook salvo no painel ou no ambiente."""
+    # As mesmas conexões do painel, e não só as variáveis de ambiente.
+    alerts.use_lookup(SettingsStore(resolve_workspace().state_dir / "settings.json").lookup_env)
     url = alerts.webhook_url()
     if url is None:
-        typer.echo(f"Defina {alerts.ALERT_URL_ENV} com uma URL http(s).", err=True)
+        typer.echo(
+            f"Salve a URL do webhook no painel (Conexões, Alertas) ou defina "
+            f"{alerts.ALERT_URL_ENV} com uma URL http(s).",
+            err=True,
+        )
         raise typer.Exit(code=1)
     payload = alerts.sample_alert()
-    ok, detail = alerts.send_alert(payload, url, os.getenv(alerts.ALERT_TOKEN_ENV) or None)
+    ok, detail = alerts.send_alert(payload, url, alerts.alert_token())
     typer.echo(f"Alerta de teste: {detail}")
     if not ok:
         raise typer.Exit(code=1)
+
+
+autostart_app = typer.Typer(
+    help="Abre o daemon sozinho quando você entra no computador.", no_args_is_help=True
+)
+app.add_typer(autostart_app, name="autostart")
+
+# Só existem no terminal em que foram definidas: o daemon aberto no login não as recebe.
+_SESSION_ENVS = (
+    "LLM_MODEL",
+    "LLM_API_BASE",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GITHUB_TOKEN",
+    "GITHUB_REPO",
+)
+
+
+@autostart_app.command("enable")
+def autostart_enable(
+    repo_path: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Pasta da aplicação. Sem ela, usa a da última vez"),
+    ] = None,
+    state_dir: Annotated[Path | None, typer.Option(help="Pasta de estado")] = None,
+    port: Annotated[int, typer.Option(min=1, max=65535)] = 8787,
+) -> None:
+    """Liga o início automático e abre o daemon agora, em segundo plano."""
+    workspace = resolve_workspace(repo_path, state_dir)
+    missing = repo_problem(workspace.repo, workspace.repo / "agent-scope.yaml")
+    if missing:
+        typer.echo(f"{missing['message']}\n{missing['action']}", err=True)
+        raise typer.Exit(code=1)
+    remember(workspace)
+    config = autostart.Config(
+        repo=str(workspace.repo), state_dir=str(workspace.state_dir.resolve()), port=port
+    )
+    try:
+        started = autostart.enable(config)
+    except autostart.AutostartError as exc:
+        typer.echo(f"Não deu para ligar o início automático: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Início automático ligado para {workspace.repo}.")
+    typer.echo(f"Painel: http://127.0.0.1:{port}/ui")
+    typer.echo(f"Log: {autostart.log_file()}")
+    if not started:
+        typer.echo(
+            f"Já há um daemon na porta {port}, e ele continua. O início automático vale a "
+            "partir do próximo login."
+        )
+    in_terminal = [
+        name
+        for name in os.environ
+        if name in _SESSION_ENVS or (name.startswith("REPROMEND_") and name != REPO_ENV)
+    ]
+    if in_terminal:
+        typer.echo(
+            "Atenção: o daemon do início automático pode não receber estas variáveis, se elas "
+            f"só existem neste terminal: {', '.join(sorted(in_terminal))}. Salve o que puder em "
+            "Conexões, no painel, ou defina-as como variáveis permanentes do usuário.",
+            err=True,
+        )
+
+
+@autostart_app.command("disable")
+def autostart_disable() -> None:
+    """Desliga o início automático e o daemon que ele abriu."""
+    was_on = autostart.disable()
+    typer.echo(
+        "Início automático desligado." if was_on else "O início automático já estava desligado."
+    )
+
+
+@autostart_app.command("status")
+def autostart_status() -> None:
+    """Diz se o início automático está ligado e se o daemon responde."""
+    config = autostart.load()
+    if not autostart.registered() or config is None:
+        typer.echo("Início automático: desligado. Para ligar: repromend autostart enable")
+        return
+    typer.echo(f"Início automático: ligado para {config.repo}")
+    answering = autostart.is_answering(config.port)
+    typer.echo(f"Daemon na porta {config.port}: {'no ar' if answering else 'sem resposta'}")
+    if not answering:
+        typer.echo(f"Veja o log: {autostart.log_file()}")
 
 
 @app.command("audit-pr")

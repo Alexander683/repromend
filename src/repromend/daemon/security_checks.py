@@ -206,9 +206,9 @@ def _check_scope_security(config: ScopeFileConfig | None) -> list[dict[str, Any]
     return checks
 
 
-def _check_webhooks_and_alerts() -> list[dict[str, Any]]:
-    gh_secret = bool((os.getenv("REPROMEND_GITHUB_WEBHOOK_SECRET") or "").strip())
-    sentry_secret = bool((os.getenv("REPROMEND_SENTRY_WEBHOOK_SECRET") or "").strip())
+def _check_webhooks_and_alerts(settings: SettingsStore) -> list[dict[str, Any]]:
+    gh_secret = bool(settings.get("github_webhook_secret"))
+    sentry_secret = bool(settings.get("sentry_webhook_secret"))
     enabled_hooks = [
         name
         for name, on in (("/webhooks/github", gh_secret), ("/ingest/sentry", sentry_secret))
@@ -260,7 +260,7 @@ def run_security_checks(
         _check_auth(settings),
         _check_state_dir(state_dir, settings.path),
         *_check_scope_security(config),
-        *_check_webhooks_and_alerts(),
+        *_check_webhooks_and_alerts(settings),
     ]
     counts = {
         "ok": sum(1 for c in checks if c["status"] == "ok"),

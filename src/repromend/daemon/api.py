@@ -16,7 +16,9 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
+import httpx
 import litellm
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -24,14 +26,16 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import BaseModel
 
 from repromend import __version__
-from repromend.daemon import alerts
+from repromend.daemon import alerts, autostart, desktop
 from repromend.daemon.alerts import build_alert, notify
 from repromend.daemon.auth import (
     configured_token,
+    is_loopback_host,
     require_access,
     require_panel_request,
     token_problem,
 )
+from repromend.daemon.autostart import AUTOSTARTED_ENV
 from repromend.daemon.cooldown import CooldownStore
 from repromend.daemon.git_repo import validate_git_ref
 from repromend.daemon.ingest import (
@@ -57,6 +61,7 @@ from repromend.daemon.token_usage import TokenUsageStore
 from repromend.daemon.triage import external_fingerprint, triage_event
 from repromend.daemon.vcs.github_pr import GitHubPRCreator, PRResult
 from repromend.daemon.vcs.pr_commenter import post_report
+from repromend.daemon.webhook_log import WebhookLog
 from repromend.schemas.config import (
     AgentScopeConfig,
     SandboxConfig,
@@ -148,13 +153,24 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     stop_pruning.set()
 
 
-app = FastAPI(title="ReproMend Daemon", version=__version__, lifespan=lifespan)
+# Sem /docs, /redoc e /openapi.json: respondiam sem token, com o mapa de todas as rotas, e a
+# página carregava JavaScript de um CDN na mesma origem do painel.
+app = FastAPI(
+    title="ReproMend Daemon",
+    version=__version__,
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 protect_state_dir(STATE_DIR)
 cooldown_store = CooldownStore(STATE_DIR / "state.db")
 event_store = EventStore(STATE_DIR)
 # Modelo, GitHub e alertas: o que o painel salvou vence o ambiente (ver settings.py).
 settings = SettingsStore(STATE_DIR / "settings.json")
 alerts.use_lookup(settings.lookup_env)
+desktop.use_lookup(settings.lookup_env)
+webhook_log = WebhookLog(STATE_DIR / "webhooks.json")
 STARTED_AT = time.time()
 
 UI_PAGE = Path(__file__).parent / "ui" / "index.html"
@@ -175,14 +191,32 @@ def _count_job(state: str, delta: int) -> None:
         _jobs[state] += delta
 
 
+# Leem o próprio corpo aos poucos, com o próprio teto (_read_webhook_body).
+_OWN_BODY_LIMIT = frozenset({"/webhooks/github", "/ingest/sentry"})
+
+
+def _body_problem(request: Request) -> JSONResponse | None:
+    """Recusa o corpo grande antes de ler. O FastAPI lê o corpo inteiro antes de conferir o
+    token: sem este teto, qualquer um que alcance a porta enchia a memória do daemon."""
+    if request.url.path in _OWN_BODY_LIMIT:
+        return None
+    is_event = request.method == "POST" and request.url.path == "/events"
+    length = request.headers.get("content-length")
+    if length is None and not is_event and "transfer-encoding" not in request.headers:
+        return None
+    if length is None or not length.isdigit():
+        return JSONResponse({"detail": "Content-Length obrigatório."}, status_code=411)
+    if int(length) > MAX_EVENT_BYTES:
+        detail = "Evento grande demais." if is_event else "Corpo da requisição grande demais."
+        return JSONResponse({"detail": detail}, status_code=413)
+    return None
+
+
 @app.middleware("http")
-async def limit_event_size(request: Request, call_next: Any) -> Response:
-    if request.method == "POST" and request.url.path == "/events":
-        length = request.headers.get("content-length")
-        if length is None or not length.isdigit():
-            return JSONResponse({"detail": "Content-Length obrigatório."}, status_code=411)
-        if int(length) > MAX_EVENT_BYTES:
-            return JSONResponse({"detail": "Evento grande demais."}, status_code=413)
+async def limit_body_size(request: Request, call_next: Any) -> Response:
+    problem = _body_problem(request)
+    if problem is not None:
+        return problem
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -196,10 +230,27 @@ async def limit_event_size(request: Request, call_next: Any) -> Response:
     return response
 
 
+# Ligado junto com o computador, o daemon costuma ficar pronto antes do Docker Desktop.
+DOCKER_START_WAIT_SECONDS = 300
+DOCKER_POLL_SECONDS = 5
+
+
+def _wait_for_docker() -> None:
+    """No início automático, espera o Docker subir em vez de perder os primeiros ciclos."""
+    if os.getenv(AUTOSTARTED_ENV) != "1":
+        return
+    deadline = STARTED_AT + DOCKER_START_WAIT_SECONDS
+    while time.time() < deadline and not _docker_status()["ok"]:
+        time.sleep(DOCKER_POLL_SECONDS)
+
+
 def _run_healing_job(event: ErrorEvent) -> None:
     def progress(step: str, data: dict[str, Any]) -> None:
         event_store.append_progress(event.event_id, step, data)
 
+    desktop.notify_started(
+        event.event_id, event.exception_type, f"{event.culprit_file}:{event.culprit_function}"
+    )
     try:
         if not _job_slots.acquire(blocking=False):
             progress("queued", {"running": MAX_CONCURRENT_JOBS})
@@ -210,6 +261,7 @@ def _run_healing_job(event: ErrorEvent) -> None:
                 _count_job("waiting", -1)
         _count_job("running", 1)
         try:
+            _wait_for_docker()
             _heal(event, progress)
         finally:
             _count_job("running", -1)
@@ -271,7 +323,9 @@ def resume_pending_jobs() -> list[str]:
         try:
             event = event_store.load_event(event_id)
         except Exception as exc:
-            event_store.append_progress(event_id, "error", {"message": f"evento ilegível: {exc}"})
+            event_store.append_progress(
+                event_id, "error", {"message": _scrub(f"evento ilegível: {exc}")}
+            )
             continue
         resumed.append(event_id)
         _dispatch(event)
@@ -287,7 +341,9 @@ def _dispatch(event: ErrorEvent) -> None:
         diagnosis = triage_event(event, config)
         agent = match_agent_for_file(event.culprit_file, config)
     except Exception as exc:
-        event_store.append_progress(event.event_id, "error", {"message": f"{exc}"})
+        event_store.append_progress(
+            event.event_id, "error", {"message": _scrub(str(exc), max_chars=800)}
+        )
         return
     if diagnosis is not None:
         _run_external_job(event, diagnosis, agent.name if agent else None)
@@ -405,7 +461,7 @@ def health() -> dict[str, str]:
 
 @app.get("/incidents", dependencies=PROTECTED)
 def list_incidents(limit: int = 20) -> dict[str, list[dict[str, Any]]]:
-    return {"incidents": event_store.list_recent_outcomes(limit=limit)}
+    return {"incidents": event_store.list_recent_outcomes(limit=min(max(1, limit), 200))}
 
 
 def sanitize_incoming_event(event: ErrorEvent, *, external_adapter: bool = False) -> ErrorEvent:
@@ -456,7 +512,8 @@ def sanitize_incoming_event(event: ErrorEvent, *, external_adapter: bool = False
         redacted_headers = redact_value(request_ctx.headers)
         redacted_query = redact_value(request_ctx.query_params)
         redacted_body = redact_body(request_ctx.body)
-        path = request_ctx.path
+        # Links de redefinição de senha e convites levam o token no próprio caminho.
+        path = redact_secret_patterns(request_ctx.path)
         if external_adapter:
             redacted_headers = mask_personal_values(redacted_headers)
             redacted_query = mask_personal_values(redacted_query)
@@ -1006,6 +1063,11 @@ def _connections_summary() -> dict[str, Any]:
             else "pr",
         },
         "alerts": {"ready": alerts.webhook_url() is not None},
+        "webhooks": {
+            "github": _github_webhook_secret() is not None,
+            "sentry": _sentry_webhook_secret() is not None,
+        },
+        "computer": {"notifications": desktop.mode(), "available": desktop.problem() is None},
     }
 
 
@@ -1266,7 +1328,10 @@ def api_sdk_info(request: Request) -> dict[str, Any]:
 # --- Modo proativo: webhook do GitHub ---
 
 GITHUB_WEBHOOK_SECRET_ENV = "REPROMEND_GITHUB_WEBHOOK_SECRET"
+GITHUB_WEBHOOK_PATH = "/webhooks/github"
+SENTRY_WEBHOOK_PATH = "/ingest/sentry"
 MAX_WEBHOOK_BYTES = 5 * 1024 * 1024
+WEBHOOK_TEST_TIMEOUT_SECONDS = 15
 GIT_FETCH_TIMEOUT_SECONDS = 60
 PROACTIVE_PR_ACTIONS = frozenset({"opened", "synchronize", "reopened"})
 
@@ -1276,8 +1341,7 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 
 def _github_webhook_secret() -> str | None:
-    secret = (os.getenv(GITHUB_WEBHOOK_SECRET_ENV) or "").strip()
-    return secret or None
+    return (settings.get("github_webhook_secret") or "").strip() or None
 
 
 def _verify_github_signature(secret: str, raw_body: bytes, signature: str | None) -> bool:
@@ -1303,6 +1367,14 @@ async def _read_webhook_body(request: Request) -> bytes:
 
 def _git_fetch_commit(repo_path: Path, sha: str) -> None:
     validate_git_ref(sha, "sha")
+    present = subprocess.run(
+        ["git", "-C", str(repo_path), "cat-file", "-e", f"{sha}^{{commit}}"],
+        capture_output=True,
+        timeout=GIT_FETCH_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if present.returncode == 0:
+        return  # já está no repositório local: não depende da rede nem do remoto
     result = subprocess.run(
         ["git", "-C", str(repo_path), "fetch", "origin", sha],
         capture_output=True,
@@ -1311,6 +1383,9 @@ def _git_fetch_commit(repo_path: Path, sha: str) -> None:
         errors="replace",
         timeout=GIT_FETCH_TIMEOUT_SECONDS,
         check=False,
+        # Sem ninguém no terminal, o git ficaria esperando uma senha até o limite de tempo.
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+        stdin=subprocess.DEVNULL,
     )
     if result.returncode != 0:
         detail = result.stderr.strip() or f"código de saída {result.returncode}"
@@ -1339,7 +1414,9 @@ def _audit_pr_background(
     pr_number: int,
     repo_full_name: str | None,
     title: str,
-) -> None:
+) -> str:
+    """Audita o PR e devolve um resumo do que foi feito, para o registro de entregas."""
+    audited, proven = 0, 0
     for sha in (head_sha, base_sha):
         _git_fetch_commit(REPO_PATH, sha)
 
@@ -1385,6 +1462,8 @@ def _audit_pr_background(
             runner=runner,
             orchestrator=orchestrator,
         )
+        audited += 1
+        proven += len(report.findings)
         _save_proactive_report(
             STATE_DIR,
             pr_number,
@@ -1409,6 +1488,12 @@ def _audit_pr_background(
                 _scrub(repr(exc)),
             )
             post_report(report, dry_run=True, drafts_dir=drafts_dir)
+    if not audited:
+        return (
+            "Nenhum agente auditou: o PR não muda arquivos de um agente com proactive.enabled "
+            "e trigger_on_pr."
+        )
+    return f"{audited} agente(s), {proven} achado(s) provado(s)."
 
 
 def _run_proactive_job(
@@ -1418,6 +1503,7 @@ def _run_proactive_job(
     pr_number: int,
     repo_full_name: str | None,
     title: str,
+    delivery_id: str | None = None,
 ) -> None:
     """Executa a auditoria proativa do PR dividindo os slots de concorrência do daemon."""
     try:
@@ -1429,7 +1515,8 @@ def _run_proactive_job(
                 _count_job("waiting", -1)
         _count_job("running", 1)
         try:
-            _audit_pr_background(
+            _wait_for_docker()
+            summary = _audit_pr_background(
                 base_sha=base_sha,
                 head_sha=head_sha,
                 pr_number=pr_number,
@@ -1439,8 +1526,13 @@ def _run_proactive_job(
         finally:
             _count_job("running", -1)
             _job_slots.release()
+        if delivery_id:
+            webhook_log.update(delivery_id, "done", f"PR #{pr_number}: {summary}")
     except Exception as exc:
         logger.error("Auditoria proativa do PR #%s falhou: %s", pr_number, _scrub(repr(exc)))
+        if delivery_id:
+            detail = _scrub(f"PR #{pr_number}: {exc}", max_chars=300)
+            webhook_log.update(delivery_id, "error", detail)
 
 
 @app.post("/webhooks/github")
@@ -1453,6 +1545,7 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
     raw_body = await _read_webhook_body(request)
     signature = request.headers.get("x-hub-signature-256")
     if not _verify_github_signature(secret, raw_body, signature):
+        webhook_log.reject("github")
         raise HTTPException(status_code=401, detail="Assinatura do webhook inválida.")
 
     try:
@@ -1464,9 +1557,11 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
 
     event_type = (request.headers.get("x-github-event") or "").strip()
     if event_type == "ping":
+        webhook_log.record("github", "ping", "ok")
         return JSONResponse({"status": "ok"}, status_code=200)
 
     if event_type != "pull_request":
+        webhook_log.record("github", event_type, "ignored", "Marque só o evento Pull requests.")
         return JSONResponse({"status": "ignored"}, status_code=202)
 
     action = payload.get("action")
@@ -1502,6 +1597,9 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
     # repositório que o daemon guarda em REPROMEND_REPO_PATH é auditado e comentado.
     configured_repo = (settings.get("github_repo") or "").strip()
     if configured_repo and (repo_full_name or "").lower() != configured_repo.lower():
+        webhook_log.record(
+            "github", event_type, "ignored", f"O repositório configurado é {configured_repo}."
+        )
         return JSONResponse(
             {"status": "ignored", "reason": "repositório diferente do configurado"},
             status_code=202,
@@ -1509,6 +1607,7 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
     raw_title = pr_data.get("title")
     title = raw_title if isinstance(raw_title, str) else ""
 
+    delivery_id = webhook_log.record("github", event_type, "queued", f"PR #{pr_number}")
     background_tasks.add_task(
         _run_proactive_job,
         base_sha=base_sha,
@@ -1516,6 +1615,7 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
         pr_number=pr_number,
         repo_full_name=repo_full_name,
         title=title,
+        delivery_id=delivery_id,
     )
     return JSONResponse(
         {"status": "queued", "pr_number": pr_number, "head_sha": head_sha},
@@ -1530,8 +1630,7 @@ _sentry_adapter = SentryAdapter()
 
 
 def _sentry_webhook_secret() -> str | None:
-    secret = (os.getenv(SENTRY_WEBHOOK_SECRET_ENV) or "").strip()
-    return secret or None
+    return (settings.get("sentry_webhook_secret") or "").strip() or None
 
 
 @app.post("/ingest/sentry")
@@ -1546,6 +1645,7 @@ async def ingest_sentry_webhook(
     raw_body = await _read_webhook_body(request)
     signature = request.headers.get("sentry-hook-signature")
     if not verify_sentry_signature(secret, raw_body, signature):
+        webhook_log.reject("sentry")
         raise HTTPException(status_code=401, detail="Assinatura do webhook do Sentry inválida.")
 
     try:
@@ -1555,14 +1655,18 @@ async def ingest_sentry_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=422, detail="Payload JSON deve ser um objeto.")
 
+    resource = (request.headers.get("sentry-hook-resource") or "").strip() or "?"
     try:
         event = _sentry_adapter.parse_event(payload, headers=request.headers)
     except MalformedPayloadError as exc:
+        webhook_log.record("sentry", resource, "error", str(exc))
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except (ValueError, RecursionError):
+        webhook_log.record("sentry", resource, "error", "Evento do Sentry inválido.")
         raise HTTPException(status_code=422, detail="Evento do Sentry inválido.") from None
 
     if event is None:
+        webhook_log.record("sentry", resource, "ignored", "Sem exceção com stack trace.")
         return JSONResponse({"status": "ignored"}, status_code=202)
 
     try:
@@ -1575,4 +1679,96 @@ async def ingest_sentry_webhook(
             raise
         # O Sentry manda o mesmo evento como erro e como alerta: repetir não é falha.
         result = {"status": "duplicate", "event_id": event.event_id}
+    outcome = str(result.get("status") or "?")
+    where = f"{event.exception_type} · {event.culprit_file}"
+    webhook_log.record("sentry", resource, outcome, where)
     return JSONResponse(result, status_code=202)
+
+
+# --- Painel: webhooks recebidos e avisos neste computador ---
+
+
+def _webhook_base(request: Request) -> str:
+    return (settings.get("public_url") or "").rstrip("/") or str(request.base_url).rstrip("/")
+
+
+@app.get("/api/connections/webhooks", dependencies=PROTECTED)
+def api_webhooks_info(request: Request) -> dict[str, Any]:
+    """Endereço, situação e últimas entregas de cada webhook."""
+    base = _webhook_base(request)
+    return {
+        "public": not is_loopback_host(urlsplit(base).hostname),
+        "https": base.startswith("https://"),
+        "github": {
+            "url": f"{base}{GITHUB_WEBHOOK_PATH}",
+            "enabled": _github_webhook_secret() is not None,
+            **webhook_log.view("github"),
+        },
+        "sentry": {
+            "url": f"{base}{SENTRY_WEBHOOK_PATH}",
+            "enabled": _sentry_webhook_secret() is not None,
+            **webhook_log.view("sentry"),
+        },
+    }
+
+
+def _test_deliveries() -> list[tuple[str, str, bytes, dict[str, str]]]:
+    """Uma entrega de teste assinada por webhook ligado. Nenhuma inicia um ciclo."""
+    tests = []
+    body = b'{"zen": "Teste do ReproMend"}'
+    github, sentry = _github_webhook_secret(), _sentry_webhook_secret()
+    if github:
+        digest = hmac.new(github.encode(), body, hashlib.sha256).hexdigest()
+        headers = {"X-GitHub-Event": "ping", "X-Hub-Signature-256": f"sha256={digest}"}
+        tests.append(("GitHub", GITHUB_WEBHOOK_PATH, body, headers))
+    if sentry:
+        body = b'{"action": "created", "data": {"installation": {}}}'
+        digest = hmac.new(sentry.encode(), body, hashlib.sha256).hexdigest()
+        headers = {"Sentry-Hook-Resource": "installation", "Sentry-Hook-Signature": digest}
+        tests.append(("Sentry", SENTRY_WEBHOOK_PATH, body, headers))
+    return tests
+
+
+@app.post("/api/connections/webhooks/test", dependencies=PANEL_ACTION)
+def api_test_webhooks(request: Request) -> dict[str, Any]:
+    """Manda uma entrega assinada para o próprio endereço, como o GitHub e o Sentry fariam."""
+    tests = _test_deliveries()
+    if not tests:
+        return {"ok": False, "message": "Salve o segredo do GitHub ou o do Sentry primeiro."}
+    base = _webhook_base(request)
+    results, ok = [], True
+    for name, path, body, headers in tests:
+        try:
+            response = httpx.post(
+                f"{base}{path}",
+                content=body,
+                headers={**headers, "Content-Type": "application/json"},
+                timeout=WEBHOOK_TEST_TIMEOUT_SECONDS,
+            )
+        except httpx.HTTPError as exc:
+            ok = False
+            results.append(f"{name}: sem resposta em {base} ({type(exc).__name__})")
+            continue
+        ok = ok and response.is_success
+        results.append(f"{name}: HTTP {response.status_code}")
+    message = "; ".join(results) + "."
+    if ok and is_loopback_host(urlsplit(base).hostname):
+        message += (
+            " Funciona nesta máquina. Para o GitHub ou o Sentry chegarem aqui, este endereço "
+            "precisa estar na internet."
+        )
+    return {"ok": ok, "message": message}
+
+
+@app.get("/api/connections/computer", dependencies=PROTECTED)
+def api_computer_info() -> dict[str, Any]:
+    """Se dá para avisar neste computador e se o daemon abre sozinho no login."""
+    return {"notifications_problem": desktop.problem(), "autostart": autostart.status()}
+
+
+@app.post("/api/connections/computer/test", dependencies=PANEL_ACTION)
+def api_test_computer() -> dict[str, Any]:
+    ok, detail = desktop.send(
+        "ReproMend", "Aviso de teste: é assim que os incidentes aparecem aqui."
+    )
+    return {"ok": ok, "message": f"Notificação de teste: {detail}"}

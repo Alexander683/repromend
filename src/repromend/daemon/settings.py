@@ -57,7 +57,7 @@ class Field:
     name: str
     env: str | None
     label: str
-    group: Literal["llm", "github", "alerts", "app"]
+    group: Literal["llm", "github", "alerts", "app", "webhooks", "computer"]
     secret: bool = False
     default: str | None = None
     kind: Literal["text", "url", "bool", "choice", "repo", "ref", "model"] = "text"
@@ -105,6 +105,29 @@ FIELDS: tuple[Field, ...] = (
         choices=("masked", "minimal", "full"),
     ),
     Field("public_url", "REPROMEND_PUBLIC_URL", "Endereço público do painel", "app", kind="url"),
+    Field(
+        "github_webhook_secret",
+        "REPROMEND_GITHUB_WEBHOOK_SECRET",
+        "Segredo do webhook do GitHub",
+        "webhooks",
+        secret=True,
+    ),
+    Field(
+        "sentry_webhook_secret",
+        "REPROMEND_SENTRY_WEBHOOK_SECRET",
+        "Client Secret da integração do Sentry",
+        "webhooks",
+        secret=True,
+    ),
+    Field(
+        "desktop_notifications",
+        "REPROMEND_DESKTOP_NOTIFICATIONS",
+        "Avisar neste computador",
+        "computer",
+        default="results",
+        kind="choice",
+        choices=("results", "all", "off"),
+    ),
 )
 FIELD_BY_NAME = {field.name: field for field in FIELDS}
 FIELD_BY_ENV = {field.env: field for field in FIELDS if field.env}

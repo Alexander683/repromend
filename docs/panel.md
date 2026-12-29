@@ -55,6 +55,22 @@ Acima da lista de incidentes há uma busca (erro, arquivo ou agente) e os campos
 
 O painel mostra até 200 incidentes por vez. **Carregar mais** acrescenta a próxima página à lista. A busca e as datas são aplicadas pelo daemon antes da paginação, então você pode encontrar um incidente antigo sem carregar as páginas anteriores. Os chips de situação filtram os itens já carregados.
 
+## Webhooks recebidos
+
+Em **Conexões**, **Webhooks recebidos** mostra os endereços que o GitHub e o Sentry chamam. Cada um liga quando o segredo dele é salvo. **Gerar segredo para o GitHub** cria um valor para colar nos dois lados; ele aparece inteiro só até você sair da tela.
+
+**Testar** manda uma entrega assinada para o próprio daemon, sem iniciar ciclo nenhum. As últimas entregas de cada origem aparecem com o desfecho: auditado, ignorado, em andamento ou a falha que houve. Entregas com a assinatura errada só entram num contador, zerado quando o daemon reabre. O registro fica em `webhooks.json`, na pasta de estado, sem segredos.
+
+## Este computador
+
+O daemon mostra uma notificação do sistema quando cada incidente termina, sem webhook e sem mudar o seu projeto. Clicar nela, no Windows, abre o PR ou o incidente. Você pode escolher também o aviso de quando um erro chega, ou desligar. O texto segue **Detalhe no alerta**.
+
+A mesma tela diz se o ReproMend abre sozinho com o computador e mostra o comando para ligar ou desligar. O painel não muda isso por conta própria.
+
+## Idioma
+
+O painel segue o idioma do navegador, português ou inglês. O seletor **PT / EN**, acima do tema, troca e guarda a escolha neste navegador. Diagnósticos e erros escritos pelo daemon continuam em português.
+
 ## Consumo de tokens
 
 Em **Situação do sistema**, o quadro **Tokens no mês** mostra quantos tokens o ReproMend gastou no mês corrente (UTC). Sem limite definido, mostra também o número de chamadas; com `REPROMEND_MONTHLY_TOKEN_BUDGET`, a porcentagem do limite, e o **Início** ganha um aviso a partir de 80% e outro ao passar de 100%. Se o provedor recusar uma chamada por limite de uso (429), o aviso aparece por 24 horas, com ou sem limite definido. Os números vêm no campo `token_usage` de `GET /api/status`.
