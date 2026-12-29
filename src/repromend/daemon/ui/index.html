@@ -4859,7 +4859,7 @@
       const count = (key) => scopedBase.filter((inc) => key === "all" || outcomeOf(inc.status) === key).length;
       const chips = FILTER_CHIPS.map((chip) => el("button", {
         type: "button", class: "chip", "aria-pressed": String(listFilter.outcome === chip.key),
-        onclick: () => { listFilter.outcome = chip.key; selected = null; lastListSig = null; loadList(true).then(() => loadDetail(true)); },
+        onclick: () => { listFilter.outcome = chip.key; applyFilterAndReload(); },
       }, chip.label, el("span", { class: "n" }, count(chip.key))));
       const scoped = [];
       if (listFilter.agent) scoped.push(["agente", listFilter.agent, "agent"]);
@@ -4867,7 +4867,7 @@
       for (const [kind, value, key] of scoped) {
         chips.push(el("button", {
           type: "button", class: "chip scope", title: "tirar este filtro",
-          onclick: () => { listFilter[key] = null; selected = null; lastListSig = null; loadList(true).then(() => loadDetail(true)); },
+          onclick: () => { listFilter[key] = null; applyFilterAndReload(); },
         }, `${kind}: ${value}`, el("span", { "aria-hidden": "true" }, "×")));
       }
       document.getElementById("filters").replaceChildren(...chips);
@@ -4883,12 +4883,66 @@
       return `${y}-${m}-${d}`;
     }
 
-    async function loadList(force = false) {
+    const incidentPageSize = 200;
+    let listLimit = incidentPageSize;
+    let listScope = "";
+    let listRequest = 0;
+    let listLoading = false;
+
+    async function loadList(force = false, previous = []) {
+      if (!force && listLoading) return;
+      const request = ++listRequest;
+      listLoading = true;
       const live = document.getElementById("live");
       const list = document.getElementById("list");
       try {
-        const all = (await getJson("/api/incidents?limit=200")).incidents;
-        incidentDays.clear();
+        const params = new URLSearchParams();
+        if (listFilter.q.trim()) params.set("q", listFilter.q.trim());
+        if (listFilter.agent) params.set("agent", listFilter.agent);
+        let from = listFilter.from && localDayBound(listFilter.from, false);
+        let to = listFilter.to && localDayBound(listFilter.to, true);
+        if (listFilter.day) {
+          const start = localDayBound(listFilter.day.key, false);
+          const end = localDayBound(listFilter.day.key, true);
+          if (!from || start > from) from = start;
+          if (!to || end < to) to = end;
+        }
+        if (from) params.set("since", from.toISOString());
+        // O navegador usa milissegundos e os eventos podem incluir microssegundos.
+        if (to) params.set("until", to.toISOString().replace(".999Z", ".999999Z"));
+        const filtered = params.size > 0;
+        const scope = params.toString();
+        if (scope !== listScope) {
+          listScope = scope;
+          listLimit = incidentPageSize;
+        }
+
+        // Uma linha extra indica se há outra página, sem contar todo o histórico.
+        const rows = new Map(previous.map((inc) => [inc.event_id, inc]));
+        let hasMore = false;
+        const visibleLimit = from && to && from > to ? 0 : listLimit;
+        for (let offset = previous.length; offset < visibleLimit;) {
+          // Ao atualizar a lista expandida, respeita o limite de 500 da API.
+          const size = Math.min(499, visibleLimit - offset);
+          params.set("limit", size + 1);
+          params.set("offset", offset);
+          const page = (await getJson(`/api/incidents?${params}`)).incidents;
+          if (request !== listRequest) return;
+          for (const inc of page.slice(0, size)) rows.set(inc.event_id, inc);
+          hasMore = page.length > size;
+          if (!hasMore) break;
+          offset += size;
+        }
+        const all = [...rows.values()];
+        const more = hasMore && el("button", {
+          type: "button", class: "chip",
+          onclick: () => {
+            if (scope !== listScope) return;
+            listLimit = all.length + incidentPageSize;
+            loadList(true, all).then(() => loadDetail());
+          },
+        }, "Carregar mais");
+        if (!filtered) incidentDays.clear();
         for (const inc of all) {
           if (inc.timestamp) incidentDays.add(toYmd(new Date(inc.timestamp)));
         }
@@ -4896,7 +4950,7 @@
         const nextSelected = incidents.length
           ? (selected && incidents.some((inc) => inc.event_id === selected) ? selected : incidents[0].event_id)
           : null;
-        const listSig = JSON.stringify({ all, filter: listFilter, selected: nextSelected });
+        const listSig = JSON.stringify({ all, hasMore, filter: listFilter, selected: nextSelected });
         live.classList.remove("off");
         list.setAttribute("aria-busy", "false");
         if (!force && listLoaded && lastListSig === listSig) return;
@@ -4907,9 +4961,10 @@
           selected = null;
           renderedDetailId = null;
           lastDetailSig = null;
-          list.replaceChildren(el("div", { class: "empty" }, all.length
+          list.replaceChildren(el("div", { class: "empty" }, all.length || filtered
             ? "Nenhum incidente com este filtro."
             : "Nenhum incidente ainda. Assim que a aplicação lançar um erro não tratado, ele aparece aqui."));
+          if (more) list.append(more);
           const detail = document.getElementById("detail");
           detail.setAttribute("aria-busy", "false");
           detail.replaceChildren(el("div", { class: "placeholder" },
@@ -4948,6 +5003,7 @@
             el("span", { class: "live-beacon pulsing", "aria-hidden": "true" }),
             liveStepLabel(inc.status, inc.last_step)) : null,
         )));
+        if (more) list.append(more);
         if (focusedId) {
           const focused = [...list.children].find(
             (item) => item.dataset.eventId === focusedId);
@@ -4955,6 +5011,7 @@
         }
         list.scrollTop = scrollTop;
       } catch (_) {
+        if (request !== listRequest) return;
         live.classList.add("off");
         if (!listLoaded) {
           list.setAttribute("aria-busy", "false");
@@ -4966,6 +5023,8 @@
             detail.replaceChildren(el("div", { class: "placeholder" }, "Nada para mostrar ainda."));
           }
         }
+      } finally {
+        if (request === listRequest) listLoading = false;
       }
     }
 
@@ -5615,7 +5674,8 @@
       toastTimer = setTimeout(() => box.classList.remove("show"), 4000);
     }
 
-    async function loadDetail(force = false) {
+    async function loadDetail() {
+      if (listLoading) return;
       if (!selected) {
         renderedDetailId = null;
         lastDetailSig = null;
@@ -5628,7 +5688,7 @@
         if (selected !== targetId) return;
         const sig = JSON.stringify(detail);
         document.getElementById("detail").setAttribute("aria-busy", "false");
-        if (!force && renderedDetailId === targetId && lastDetailSig === sig) return;
+        if (renderedDetailId === targetId && lastDetailSig === sig) return;
         renderedDetailId = targetId;
         lastDetailSig = sig;
         renderDetail(detail);
@@ -8062,9 +8122,7 @@
 
     function applyFilterAndReload() {
       syncSearchControls();
-      selected = null;
-      lastListSig = null;
-      loadList(true).then(() => loadDetail(true));
+      loadList(true).then(() => loadDetail());
     }
 
     function closeCalendar(restoreFocus = true) {
