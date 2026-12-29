@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.0]
+
+First stable release, for Python ASGI applications tested with `pytest`. From here on, `agent-scope.yaml`, the CLI, the environment variables and the SDK follow Semantic Versioning: a breaking change needs a new major version.
+
+### Added
+- `repromend doctor` checks Docker, the repository, `agent-scope.yaml`, each agent's files, the sandbox image and the model, and says how to fix what is missing. It never calls the model or shows a key.
+- `repromend prune --older-than 90d` (with `--dry-run`) deletes old incidents and PR audits. `REPROMEND_RETENTION_DAYS` does it at daemon startup and once a day; off by default. Unfinished incidents, agent memories and settings are kept.
+- Generated patches and tests that add command execution, skipped tests, silenced checks or swallowed exceptions, or that remove a decorator or a `Depends`/`Security` dependency, are refused before they run. Turn it off per agent with `guardrails.block_unsafe_changes: false`.
+
+### Changed
+- When the generated test does not reproduce the bug, the agent shows the sandbox output to the model and tries again, up to three tests per incident. It used to give up on the first one. Manual mode still stops at the first.
+- `repromend replay` and `repromend audit-pr` use the model, server and key saved in the panel, like the daemon. A model saved in the panel now takes precedence over `LLM_MODEL` in these commands; `--model` still wins.
+
+### Fixed
+- Proactive mode reports a bug proven in a function, parameter or attribute that the PR adds to an existing file. It used to discard the test because it could not run on the base version.
+- A generated regression test that is not valid Python is requested again instead of ending the cycle.
+- `replay` and `audit-pr` mask the secrets saved in the panel in everything they record.
+
 ## [0.3.3] — Pre-release
 
 ### Added

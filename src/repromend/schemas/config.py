@@ -62,6 +62,13 @@ class GuardrailsConfig(BaseModel):
     cooldown_minutes: int = Field(default=20, ge=1)
     require_repro_test: bool = True
     auto_merge: bool = False
+    block_unsafe_changes: bool = Field(
+        default=True,
+        description=(
+            "Recusa patch ou teste do modelo que acrescente execução de comandos, teste "
+            "desligado, checagem silenciada ou que remova decorador e dependência de acesso."
+        ),
+    )
 
 
 class AgentScopeConfig(BaseModel):

@@ -92,6 +92,6 @@ Em **Conexões > Modelos (LLM)** você salva vários modelos, cada um com a sua 
 
 Se o modelo, as chaves e os incidentes sumiram, o daemon provavelmente está olhando para outra aplicação ou outra pasta de estado. O terminal mostra as duas ao subir; troque com `repromend serve --repo` e `--state-dir`. O painel e o terminal mostram um aviso quando a pasta da aplicação não existe, não é um repositório Git ou não tem um `agent-scope.yaml` válido.
 
-O `repromend replay` e o `repromend alert-test` não leem o `settings.json`: rodam só com as variáveis de ambiente.
+O `repromend replay`, o `repromend audit-pr` e o `repromend doctor` usam o modelo e as chaves salvos no painel. Para o GitHub e os alertas, `replay --open-pr`, `audit-pr --comment` e `alert-test` leem só as variáveis de ambiente.
 
 O passo a passo completo, do clone ao primeiro incidente, está no [README](../README.md#começando-powershell).

@@ -15,6 +15,13 @@ maintainers = [
     { name = "Vitor Alberto Boarreto" },
 ]
 requires-python = ">=3.11"
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Debuggers",
+]
 dependencies = [
     "pydantic>=2.9.0",
     "pyyaml>=6.0.2",

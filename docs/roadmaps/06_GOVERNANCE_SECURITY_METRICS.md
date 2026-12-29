@@ -32,8 +32,8 @@ Preparar o **ReproMend** para uso contínuo em produção por equipes reais, com
 
 ## 4. Plano de Entregas (Checklist)
 
-- [ ] **6.1 Orçamento e Circuit Breaker:** Implementar limites `max_cost_per_incident_usd` e `max_monthly_cost_usd` persistidos em banco.
-- [ ] **6.2 Validador Semântico de Segurança de Diff:** Criar analisador AST pós-patch que bloqueia chamadas perigosas (`eval`, `subprocess`, remoção de decorators de auth, `pytest.mark.skip`).
+- [ ] **6.1 Orçamento e Circuit Breaker:** Feito na v1.0.0: limite mensal de tokens com bloqueio (`REPROMEND_MONTHLY_TOKEN_BUDGET`, `REPROMEND_TOKEN_BUDGET_BLOCK`). Falta implementar limites `max_cost_per_incident_usd` e `max_monthly_cost_usd` persistidos em banco.
+- [x] **6.2 Validador Semântico de Segurança de Diff (v1.0.0):** Analisador AST pós-patch que bloqueia chamadas perigosas (`eval`, `subprocess`, remoção de decorators de auth, `pytest.mark.skip`).
 - [ ] **6.3 Trilha de Auditoria Imutável:** Registrar cada decisão do agente (prompts sanitizados, diffs tentados, outputs da sandbox, custo) para auditoria técnica.
 - [ ] **6.4 Exportador Prometheus + Dashboard:** Expor métricas operacionais e criar dashboard Grafana pronto em `examples/observability/`.
 - [ ] **6.5 Release v1.0.0 & Publicação:** Publicar pacotes oficiais no PyPI (`repromend`) e Docker Hub / GHCR, com documentação versionada e CI/CD completo no GitHub Actions.

@@ -386,6 +386,18 @@ class SettingsStore:
 
     # --- Modelos salvos ---
 
+    def access_for(self, model: str) -> ModelAccess:
+        """Chave e servidor de `model`. Sem chave salva, o LiteLLM lê a variável do provedor."""
+        if model == self.get("llm_model"):
+            return ModelAccess(self.get("llm_api_key"), self.get("llm_api_base"))
+        known = self._models.get(model)
+        if known:
+            return ModelAccess(self._key_for(self._models, model, known.api_base), known.api_base)
+        env_base = (os.getenv("LLM_API_BASE") or "").strip() or None
+        env_model = (os.getenv("LLM_MODEL") or "").strip()
+        base = env_base if not env_model or _provider(env_model) == _provider(model) else None
+        return ModelAccess(self._key_for(self._models, model, base), base)
+
     def save_model(
         self, model: str, api_key: str | None = None, api_base: str | None = None
     ) -> str:

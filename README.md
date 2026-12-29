@@ -5,11 +5,14 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.11 or newer">
-  <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Pre-release">
+  <img src="https://img.shields.io/badge/status-stable-brightgreen.svg" alt="Stable">
   <a href="https://github.com/Boarreto/repromend/issues"><img src="https://img.shields.io/github/issues/Boarreto/repromend" alt="GitHub issues"></a>
 </p>
 
 <p align="center"><img src="docs/assets/repromend-banner.svg" width="100%" alt="ReproMend: debug incidents, prove fixes, ship with confidence." /></p>
+
+> [!IMPORTANT]
+> 🎉 **ReproMend 1.0 is out**, the first stable release. See [what's new](https://github.com/Boarreto/repromend/releases/tag/v1.0.0). Thank you to everyone who contributed!
 
 > **Turn application errors into tested, reviewable pull requests.**
 
@@ -27,11 +30,13 @@ You choose the model provider and define what each agent can read or change in `
 
 ---
 
-## Status — v0.3.3, pre-release
+## Status — v1.0.0, stable for Python
 
-The healing cycle has been exercised on a pilot ERP incident and in the included demo. In the demo, ReproMend captured the exception, generated a regression test, validated the proposed fix in the sandbox, and produced a local pull request draft. API-backed model runs have also completed on a three-module test project.
+The healing cycle has been exercised on a pilot ERP incident and in the included demo. In the demo, ReproMend captured the exception, generated a regression test, validated the proposed fix in the sandbox, and produced a local pull request draft. API-backed model runs have also completed on a three-module test project, and proactive mode proved a planted bug there with a real model and the Docker sandbox.
 
-The project is still evolving. End-to-end validation with a local model and the proactive PR workflow against a live GitHub pull request are not yet complete. See the [roadmap](docs/ROADMAP.md) for planned work.
+Version 1.0 covers Python ASGI applications tested with `pytest`. The `agent-scope.yaml` format, the CLI, the environment variables and the SDK follow Semantic Versioning: breaking changes only come in a new major version.
+
+Not validated end to end yet: running with a local model (Ollama), and proactive mode commenting on a live GitHub pull request. Other languages and more integrations are planned for 1.x; see the [roadmap](docs/ROADMAP.md).
 
 ## Why ReproMend
 
@@ -80,11 +85,11 @@ repromend/
 │   ├── ROADMAP.md                         # Master Roadmap
 │   └── roadmaps/
 │       ├── 01_PROACTIVE_PR_MODE.md        # Stage 1 (v0.3): Proactive PR Mode & Mutation Testing
-│       ├── 02_MULTILANG_TREESITTER.md     # Stage 2 (v0.4): Multi-language via Tree-sitter
-│       ├── 03_OBSERVABILITY_ADAPTERS.md   # Stage 3 (v0.5): OTel, Sentry, Loki & JSON Logs
-│       ├── 04_SANDBOX_AND_QUEUE_SCALE.md  # Stage 4 (v0.6): Redis/ARQ, Postgres TEMPLATE & Firecracker/E2B
-│       ├── 05_SEMANTIC_MEMORY_MULTIAGENT.md # Stage 5 (v0.7): Vector Memory & Multi-Agent Coordination
-│       └── 06_GOVERNANCE_SECURITY_METRICS.md # Stage 6 (v1.0): Budgets, Dashboard & Enterprise Hardening
+│       ├── 02_MULTILANG_TREESITTER.md     # Stage 2 (1.x): Multi-language via Tree-sitter
+│       ├── 03_OBSERVABILITY_ADAPTERS.md   # Stage 3 (1.x): OTel, Sentry, Loki & JSON Logs
+│       ├── 04_SANDBOX_AND_QUEUE_SCALE.md  # Stage 4 (1.x): Redis/ARQ, Postgres TEMPLATE & Firecracker/E2B
+│       ├── 05_SEMANTIC_MEMORY_MULTIAGENT.md # Stage 5 (1.x): Vector Memory & Multi-Agent Coordination
+│       └── 06_GOVERNANCE_SECURITY_METRICS.md # Stage 6 (v1.0, 1.x): Budgets, Dashboard & Enterprise Hardening
 ├── examples/demo/                         # Demo: inventory API with an intentional bug
 ├── examples/erp/                          # Sample agent-scope.yaml, Dockerfile, and Compose for an ERP
 ├── examples/proactive/                    # Reusable GitHub Action usage example for Proactive PR Mode
@@ -124,6 +129,7 @@ python -m venv .venv
 pip install -e ".[sdk,daemon,dev]"
 repromend --help     # init, validate-config, serve, smoke, replay, audit-pr, and alert-test
 repromend --version  # installed version, the same one GET /health reports
+repromend doctor     # after steps 2 to 4: checks Docker, the repository, the agents, the image and the model
 pytest -q            # optional: the test suite requires neither Docker nor an LLM
 ```
 
@@ -338,7 +344,11 @@ repromend alert-test
 
 ### Other commands
 
+If something does not work, start with `repromend doctor`. It says what is missing and how to fix it, without calling the model or showing any key.
+
 ```powershell
+repromend doctor                # checks the installation; exits with 1 when something is missing
+repromend prune --older-than 90d --dry-run   # lists old incidents that would be deleted; drop --dry-run to delete them
 repromend incidents             # list the 20 latest local incidents, even with the daemon stopped
 repromend incidents --status error --limit 5  # show the five most recent errors
 repromend replay <event_id>     # re-runs a saved incident locally in your terminal (pass --open-pr to open a real PR)
@@ -346,6 +356,8 @@ repromend audit-pr --base main --head HEAD   # proactively audits PR changes per
 ```
 
 Re-running an incident with `--open-pr` never fails on "branch already exists": if its PR is still open and touches a subset of the new patch's files, it updates that PR in place; otherwise it opens a new suffixed branch (`-2`, `-3`, ...) and leaves a note on the superseded open PR.
+
+**Retention:** incidents are kept forever by default. Set `REPROMEND_RETENTION_DAYS=90` to have the daemon delete incidents and PR audits with no activity for 90 days, at startup and once a day. Unfinished incidents, agent memories and panel settings are never deleted.
 
 ### Proactive PR mode via GitHub Webhook
 
@@ -397,6 +409,8 @@ See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting inst
 
 ## Known limitations
 
+- Changes that add command execution (`eval`, `subprocess`, `os.system`), skipped tests, silenced checks (`# noqa`, `# type: ignore`), swallowed exceptions, or that remove a decorator or a `Depends`/`Security` dependency are refused. This is static analysis of new code: it lowers the risk, and human review is still required. Turn it off per agent with `guardrails.block_unsafe_changes: false`.
+- `proactive.run_mutation_testing` is accepted but not implemented yet.
 - Currently supports Python ASGI applications (FastAPI/Starlette) with `pytest` suites.
 - Module context sent to the LLM is read from the repository working tree, whereas sandbox validation clones the exact `commit_sha` (or `head_sha` in proactive mode).
 - Healing jobs run with bounded local concurrency (`REPROMEND_MAX_CONCURRENT_JOBS`, default `1`) without an external queue broker. Unfinished incidents from the last 24 h resume on daemon restart up to twice before marking an error.
@@ -407,7 +421,7 @@ See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting inst
 ## Documentation & Roadmaps (Portuguese)
 
 - [Product Vision & Market Comparison](docs/VISION_AND_MARKET.md)
-- [Technical Architecture (v0.2)](docs/ARCHITECTURE.md)
+- [Technical Architecture](docs/ARCHITECTURE.md)
 - [Pilot ERP Benchmark (5 Cases)](docs/ERP_BENCHMARK_CASES.md)
 - [Bug-Pattern Checklist & Project Guidance](docs/LICOES.md)
 - [Web Panel Guide](docs/panel.md)

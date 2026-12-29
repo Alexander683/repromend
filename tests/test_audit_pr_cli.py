@@ -117,6 +117,7 @@ def test_audit_pr_clean_report_exits_0_and_supports_json(
         repo_path: Path,
         state_dir: Path,
         model: str,
+        **_: Any,
     ) -> ProactiveReport:
         seen.update(
             agent_name=agent.name,
@@ -187,6 +188,7 @@ def test_audit_pr_findings_respects_fail_check_on_bug_found(
         repo_path: Path,
         state_dir: Path,
         model: str,
+        **_: Any,
     ) -> ProactiveReport:
         return ProactiveReport(
             agent_name=changeset.agent_name,

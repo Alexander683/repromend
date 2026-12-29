@@ -2,7 +2,7 @@
 
 O **ReproMend** interage com stack traces de runtime, código-fonte e automação de Pull Requests. Por isso, segurança é requisito de primeira classe.
 
-## Controles ativos na fase inicial (v0.2)
+## Controles ativos
 
 - **Acesso ao daemon:** com `REPROMEND_TOKEN` (mínimo 16 caracteres), `POST /events` e a API do painel exigem `Authorization: Bearer <token>`, comparado em tempo constante. Sem token, o daemon só atende a própria máquina e `repromend serve` recusa escutar fora de `127.0.0.1`. O exemplo de Docker Compose publica a porta só em `127.0.0.1` e exige o token.
   - Sem token, além do cliente ser da própria máquina, o cabeçalho `Host` também precisa ser (`127.0.0.1`, `localhost` ou `[::1]`), o que barra *DNS rebinding* a partir do navegador.
@@ -15,6 +15,8 @@ O **ReproMend** interage com stack traces de runtime, código-fonte e automaçã
 - **Dados de fora no prompt:** o evento e a saída da sandbox vão ao modelo marcados como dado externo, com um nonce por ciclo. Cabeçalhos ficam de fora, e o corpo vai cortado. Texto com cara de instrução gera aviso no PR. Título e corpo do PR não renderizam link, imagem, HTML nem menção vindos do erro ou do modelo.
 - **Alertas:** e-mail, CPF, CNPJ, cartão, telefone e IP são mascarados antes do webhook (`REPROMEND_ALERT_DETAIL`: `masked`, `minimal` ou `full`).
 - **Guardrails de escrita:** O orquestrador rejeita modificações fora de `owner_paths`, caminhos com *path traversal* (`..`) ou acima de `max_files_modified`.
+- **Mudanças perigosas:** o patch e o teste de reprodução são analisados (AST) antes de rodar e de ir para o PR. É recusado o que acrescente `eval`, `exec`, `subprocess`, `os.system` e afins, teste pulado, checagem silenciada ou exceção engolida, ou que remova decorador ou dependência `Depends`/`Security`. O que já estava no arquivo não conta. A análise é estática e pode ser contornada por código ofuscado: a sandbox isola a execução, e uma pessoa aprova o PR.
+- **Retenção:** `REPROMEND_RETENTION_DAYS` e `repromend prune` apagam incidentes antigos, com o evento, as conversas com o modelo e os rascunhos.
 - **Leitura restrita ao repositório:** o `culprit_file` do evento só escolhe agente e só é lido se for um caminho relativo sem `..` que, resolvido, fica dentro do repositório. Antes, `app/x/../../../segredo` casava com `app/x/**` e o arquivo do host ia ao prompt.
 - **Configurações do painel:** chaves salvas em Conexões ficam em `settings.json`, na pasta de estado do daemon (permissão 0600 no Linux/macOS), e a API devolve só os 4 últimos caracteres. Salvar e testar conexões exige, além do acesso normal, o cabeçalho `X-ReproMend-Panel`: sem token, o daemon confia na própria máquina, e um site aberto no navegador poderia mandar um POST simples para 127.0.0.1. O cabeçalho próprio obriga o navegador a pedir permissão (CORS), que o daemon não concede. Mensagens de erro dos testes de conexão saem sem as chaves configuradas.
 - **Human-in-the-Loop:** `auto_merge` é `false` por padrão; toda correção passa por revisão humana em Pull Request.
