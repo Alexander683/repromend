@@ -141,6 +141,7 @@ def _prune_loop(days: int, stop: threading.Event) -> None:
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Antes de aceitar eventos: depois, a limpeza poderia derrubar a sandbox de um ciclo novo.
     _remove_sandbox_leftovers()
+    webhook_log.mark_interrupted()
     if RESUME_ON_START:
         threading.Thread(target=resume_pending_jobs, name="repromend-resume", daemon=True).start()
     stop_pruning = threading.Event()
@@ -1681,7 +1682,16 @@ async def ingest_sentry_webhook(
         result = {"status": "duplicate", "event_id": event.event_id}
     outcome = str(result.get("status") or "?")
     where = f"{event.exception_type} · {event.culprit_file}"
-    webhook_log.record("sentry", resource, outcome, where)
+    if outcome == "queued":
+        webhook_log.record(
+            "sentry",
+            resource,
+            "incident",
+            where,
+            event_id=str(result.get("event_id") or event.event_id),
+        )
+    else:
+        webhook_log.record("sentry", resource, outcome, where)
     return JSONResponse(result, status_code=202)
 
 
