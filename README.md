@@ -30,7 +30,7 @@ You choose the model provider and define what each agent can read or change in `
 
 ---
 
-## Status — v1.0.0, stable for Python
+## Status — v1.1.0, stable for Python
 
 The healing cycle has been exercised on a pilot ERP incident and in the included demo. In the demo, ReproMend captured the exception, generated a regression test, validated the proposed fix in the sandbox, and produced a local pull request draft. API-backed model runs have also completed on a three-module test project, and proactive mode proved a planted bug there with a real model and the Docker sandbox.
 
@@ -58,7 +58,7 @@ Not validated end to end yet: running with a local model (Ollama), and proactive
 <p align="center"><img src="docs/assets/docker-sandbox.svg" width="100%" alt="A clean repository clone is validated in an isolated Docker sandbox with optional temporary PostgreSQL and no internet access by default." /></p>
 - **RED/GREEN workflow:** structured model responses, required regression reproduction, scope guardrails, and learned module invariants.
 - **Proactive PR review:** `repromend audit-pr` and GitHub integration audit changes against module invariants before merge.
-- **Incident triage and alerts:** classify common third-party failures and send outcome notifications through a configurable webhook.
+- **Incident triage and alerts:** classify common third-party failures and send the outcome to your desktop or to a webhook, including Slack and Discord.
 - **Web panel (`/ui`):** follow incident progress, sandbox output, model exchanges, connections, and PR drafts.
 
 ## Contents
@@ -93,7 +93,7 @@ repromend/
 ├── examples/demo/                         # Demo: inventory API with an intentional bug
 ├── examples/erp/                          # Sample agent-scope.yaml, Dockerfile, and Compose for an ERP
 ├── examples/proactive/                    # Reusable GitHub Action usage example for Proactive PR Mode
-├── scripts/check_panel.mjs                # Validates inline JavaScript syntax in the web panel
+├── scripts/check_panel.mjs                # Checks the panel's JavaScript and that every text has a translation
 ├── scripts/smoke_test_runner.py           # Direct smoke test for Docker SandboxRunner
 ├── scripts/pixel_repromend.py             # Generates the pixel-art animation at the top
 ├── src/repromend/                         # Source code (schemas, sdk, and daemon)
@@ -127,7 +127,7 @@ cd repromend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[sdk,daemon,dev]"
-repromend --help     # init, validate-config, serve, smoke, replay, audit-pr, and alert-test
+repromend --help     # init, validate-config, serve, smoke, replay, audit-pr, autostart, and alert-test
 repromend --version  # installed version, the same one GET /health reports
 repromend doctor     # after steps 2 to 4: checks Docker, the repository, the agents, the image and the model
 pytest -q            # optional: the test suite requires neither Docker nor an LLM
@@ -336,11 +336,23 @@ external_services:
     action: "Request a quota increase from the provider."
 ```
 
-To receive notifications (via n8n, Make, Zapier, Slack/Telegram bridges, or your own webhook), configure `REPROMEND_ALERT_WEBHOOK_URL` (and optional `REPROMEND_ALERT_TOKEN` for `Authorization: Bearer <token>`) and test with:
+**On your computer:** the daemon shows a system notification when each incident ends. It needs no webhook and no change to your project. Change it in **Connections, This computer**, or with `REPROMEND_DESKTOP_NOTIFICATIONS` (`results`, `all` or `off`). A daemon in a container cannot show them.
+
+**Somewhere else:** paste the URL of a Slack, Discord, n8n, Make or Zapier webhook, or your own, in **Connections, Alerts** or `REPROMEND_ALERT_WEBHOOK_URL` (and optional `REPROMEND_ALERT_TOKEN` for `Authorization: Bearer <token>`). Failed deliveries are tried again twice. Test with:
 
 ```powershell
 repromend alert-test
 ```
+
+### Start with the computer
+
+```powershell
+repromend autostart enable --repo "C:\path\to\your-app"
+```
+
+The daemon starts now, without a window, and again each time you sign in. If it crashes, it is reopened. It listens on `127.0.0.1` only, and needs no administrator rights: it uses a registry `Run` entry on Windows, a systemd user service on Linux and a LaunchAgent on macOS. `repromend autostart status` shows the state, and `repromend autostart disable` turns it off.
+
+Save the keys in the panel's **Connections** tab: variables set only in a terminal do not reach a daemon started this way. After signing in, it waits up to 5 minutes for Docker before the first cycle. The log is `~/.repromend/daemon.log`, or `journalctl --user -u repromend` on Linux.
 
 ### Other commands
 
@@ -363,20 +375,21 @@ Re-running an incident with `--open-pr` never fails on "branch already exists": 
 
 Besides running `repromend audit-pr` via CLI or reusable GitHub Action ([`examples/proactive/`](examples/proactive/README.md)), the daemon can receive GitHub Pull Request webhooks directly at `POST /webhooks/github`:
 
-1. Set `REPROMEND_GITHUB_WEBHOOK_SECRET` in the daemon environment (without it, `POST /webhooks/github` stays disabled and returns `404`).
+1. Save a secret in **Connections, Incoming webhooks** (the panel can generate one), or set `REPROMEND_GITHUB_WEBHOOK_SECRET` in the daemon environment (without it, `POST /webhooks/github` stays disabled and returns `404`).
 2. Configure the webhook in your GitHub repository settings:
    - **Payload URL:** `https://<your-domain>/webhooks/github`
    - **Content type:** `application/json`
-   - **Secret:** the exact same value as `REPROMEND_GITHUB_WEBHOOK_SECRET` (validated via HMAC-SHA256 in `X-Hub-Signature-256`; payloads are capped at 5 MB and do not use `REPROMEND_TOKEN`)
+   - **Secret:** the exact same value (validated via HMAC-SHA256 in `X-Hub-Signature-256`; payloads are capped at 5 MB and do not use `REPROMEND_TOKEN`)
    - **Events:** select **Pull requests** only (`opened`, `synchronize`, and `reopened` trigger audits for agents with `proactive.enabled: true` and `proactive.trigger_on_pr: true`; `ping` returns `200`, other events return `202 ignored`)
 3. Enable `proactive.enabled: true` on the desired agents in `agent-scope.yaml` and configure `GITHUB_REPO` (or via the panel) so webhooks from other repositories are ignored.
 4. **Network exposure:** GitHub must reach the endpoint over the internet. Place the daemon behind an HTTPS reverse proxy that exposes **only** `/webhooks/github` — **never** expose the web panel (`/ui`, `/api/*`) or `/events` publicly.
+5. Click **Test** in **Incoming webhooks** to send a signed delivery. The same screen lists the latest deliveries and how each audit ended.
 
 ### Receiving errors from Sentry
 
 The daemon can also ingest error webhooks directly from Sentry (SaaS or self-hosted, via Integration Platform webhooks) at `POST /ingest/sentry`, without installing the ReproMend ASGI middleware:
 
-1. Set `REPROMEND_SENTRY_WEBHOOK_SECRET` in the daemon environment to your Sentry integration's **Client Secret** (without it, `POST /ingest/sentry` stays disabled and returns `404`).
+1. Save your Sentry integration's **Client Secret** in **Connections, Incoming webhooks**, or set `REPROMEND_SENTRY_WEBHOOK_SECRET` in the daemon environment (without it, `POST /ingest/sentry` stays disabled and returns `404`).
 2. Point the Sentry integration's **Webhook URL** to `https://<your-domain>/ingest/sentry` and enable error or issue alert webhooks (`Sentry-Hook-Signature` is validated via HMAC-SHA256 over the raw body, capped at 5 MB).
 3. Only events carrying an exception with a stack trace are processed; other Sentry webhook events return `202 ignored`. Before anything is written to disk, the daemon redacts sensitive headers/query/body fields, strips URL credentials/queries, masks personal data in messages and in the request, and rejects unsafe or absolute file paths.
 4. **Network exposure:** If Sentry reaches the daemon over the internet, expose **only** `/ingest/sentry` behind an HTTPS reverse proxy — **never** expose `/ui`, `/api/*`, or `/events`.

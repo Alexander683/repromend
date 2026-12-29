@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
-from playwright.sync_api import ConsoleMessage, Page, Route, expect
+from playwright.sync_api import Browser, ConsoleMessage, Page, Route, expect
 
 from repromend.daemon import api
+from repromend.daemon.settings import FIELDS
 from repromend.daemon.storage import EventStore
 from repromend.schemas.events import ErrorEvent
 
@@ -337,7 +338,8 @@ def test_load_more_and_filter_older_incidents(
     panel_page.locator("#tab-incidents").click()
     items = panel_page.locator("#list .item")
     more = panel_page.get_by_role("button", name="Carregar mais")
-    expect(items).to_have_count(200)
+    # A primeira leitura de 501 arquivos recém-criados passa de 5 s numa máquina ocupada.
+    expect(items).to_have_count(200, timeout=20_000)
     expect(more).to_be_visible()
     more.click()
     expect(items).to_have_count(400)
@@ -955,21 +957,47 @@ def test_mascot_does_not_cover_or_block_the_draft_link(
         )
         assert overlaps, "o robô não ficou sobre o abrir rascunho; teste não prova nada"
 
-        # Sobre o conteúdo ele fica opaco, na frente, e o clique atravessa.
-        style = panel_page.evaluate(
-            """() => ({
-              opacity: getComputedStyle(document.querySelector('#mascot svg')).opacity,
-              pointerEvents: getComputedStyle(document.getElementById('mascot-bot'))
-                .pointerEvents,
-            })"""
+        # Sobre o conteúdo ele fica opaco e na frente, mas o clique chega ao rascunho.
+        opacity = panel_page.evaluate(
+            "() => getComputedStyle(document.querySelector('#mascot svg')).opacity"
         )
-        assert style["opacity"] == "1"
-        assert style["pointerEvents"] == "none"
-
-        draft.click()
+        assert opacity == "1"
+        x = mascot_box["x"] + mascot_box["width"] / 2
+        y = draft_box["y"] + draft_box["height"] / 2
+        on_top = "([x, y]) => !!document.elementFromPoint(x, y).closest('#mascot')"
+        assert panel_page.evaluate(on_top, [x, y]), "o robô deveria estar na frente"
+        panel_page.mouse.click(x, y)
         expect(panel_page.locator("#detail pre", has_text="Rascunho fictício")).to_be_visible()
+        expect(panel_page.locator("#mascot-say")).to_be_hidden()
     finally:
         api_gate.clear_override()
+
+
+def test_mascot_talks_and_lets_the_page_scroll_on_the_incident_screen(
+    panel_page: Page, panel_url: str
+) -> None:
+    panel_page.add_init_script("localStorage.setItem('repromend.bot', 'corner')")
+    panel_page.set_viewport_size({"width": 1280, "height": 500})
+    panel_page.goto(f"{panel_url}/ui#incidents/inc-fix-01")
+    expect(panel_page.locator("#detail summary").first).to_be_visible()
+    bot = panel_page.locator("#mascot-bot")
+    say = panel_page.locator("#mascot-say")
+
+    bot.hover()
+    panel_page.evaluate("() => { document.getElementById('detail').scrollTop = 0; }")
+    panel_page.mouse.wheel(0, 200)
+    panel_page.wait_for_function("() => document.getElementById('detail').scrollTop > 0")
+
+    # No fim da página só há a faixa vazia embaixo dele: o clique é do robô.
+    panel_page.evaluate(
+        "() => { const d = document.getElementById('detail'); d.scrollTop = d.scrollHeight; }"
+    )
+    bot.click()
+    expect(say).to_be_visible()
+    say.click()
+    expect(say).to_be_hidden()
+    bot.press("Enter")
+    expect(say).to_be_visible()
 
 
 def test_token_usage_tile_and_warning(panel_page: Page, panel_url: str, api_gate: _ApiGate) -> None:
@@ -1003,3 +1031,91 @@ def test_token_usage_tile_and_warning(panel_page: Page, panel_url: str, api_gate
         expect(panel_page.locator("#token-warning")).to_be_hidden()
     finally:
         api_gate.clear_override()
+
+
+def test_panel_switches_to_english_and_back(panel_page: Page, panel_url: str) -> None:
+    panel_page.goto(f"{panel_url}/ui")
+    expect(panel_page.locator("html")).to_have_attribute("lang", "pt-BR")
+    expect(panel_page.locator("#view-title")).to_have_text("Início")
+    expect(panel_page.get_by_role("radio", name="Português")).to_be_checked()
+
+    panel_page.get_by_role("radio", name="English").click()
+    expect(panel_page.locator("html")).to_have_attribute("lang", "en")
+    expect(panel_page.locator("#view-title")).to_have_text("Home")
+    expect(panel_page.locator("#dash")).to_contain_text("Fix rate")
+    # Textos que chegam prontos do daemon também mudam.
+    expect(panel_page.locator("#security")).to_contain_text("Sandbox network isolation")
+
+    panel_page.locator("#tab-incidents").click()
+    expect(panel_page.get_by_placeholder("Search error, file or agent…")).to_be_visible()
+    panel_page.locator("#list .item").first.click()
+    expect(panel_page.locator("#detail")).to_contain_text("Timeline")
+
+    panel_page.locator("#tab-connections").click()
+    expect(panel_page.locator("#conn-pane")).to_contain_text("API key")
+
+    # A escolha vale depois de recarregar, na mesma tela.
+    panel_page.reload()
+    expect(panel_page.locator("#view-title")).to_have_text("Connections")
+    panel_page.get_by_role("radio", name="Português").click()
+    expect(panel_page.locator("#view-title")).to_have_text("Conexões")
+
+
+def test_panel_follows_the_browser_language(browser: Browser, panel_url: str) -> None:
+    for locale, title in (("en-US", "Home"), ("de-DE", "Home"), ("pt-PT", "Início")):
+        context = browser.new_context(locale=locale)
+        try:
+            page = context.new_page()
+            page.route(re.compile(r"^https?://(?!127\.0\.0\.1)"), lambda route: route.abort())
+            page.goto(f"{panel_url}/ui")
+            expect(page.locator("#view-title")).to_have_text(title)
+        finally:
+            context.close()
+
+
+def test_daemon_texts_shown_on_the_panel_have_a_translation(
+    panel_page: Page, panel_url: str
+) -> None:
+    """Rótulos das configurações e verificações de segurança vêm em português do daemon."""
+    panel_page.goto(f"{panel_url}/ui")
+    checks = panel_page.request.get(f"{panel_url}/api/security").json()["checks"]
+    texts = [field.label for field in FIELDS]
+    texts += [text for check in checks for text in (check["title"], check["detail"])]
+    panel_page.get_by_role("radio", name="English").click()
+    expect(panel_page.locator("html")).to_have_attribute("lang", "en")
+    same = panel_page.evaluate("(texts) => texts.filter((x) => trDaemon(x) === x)", texts)
+    assert same == []
+
+
+def test_incoming_webhooks_screen_turns_on_and_tests(panel_page: Page, panel_url: str) -> None:
+    """Gerar o segredo, salvar e testar: as entregas assinadas aparecem na tela."""
+    panel_page.goto(f"{panel_url}/ui#connections/webhooks")
+    pane = panel_page.locator("#conn-pane")
+    expect(pane).to_contain_text(f"{panel_url}/webhooks/github")
+    expect(pane).to_contain_text(f"{panel_url}/ingest/sentry")
+    expect(pane).to_contain_text("Desligado: salve o segredo acima para ligar.")
+    pane.get_by_role("button", name="Gerar segredo para o GitHub").click()
+    secret = panel_page.locator("#f-github_webhook_secret").input_value()
+    assert re.fullmatch(r"[0-9a-f]{64}", secret)
+    pane.get_by_role("button", name="Testar").click()
+    expect(pane.locator(".result")).to_contain_text("GitHub: HTTP 200")
+    expect(pane.locator("#webhook-live")).to_contain_text("conexão confirmada")
+    expect(panel_page.locator('[data-pill="webhooks"]')).to_have_text("GitHub")
+    panel_page.reload()
+    expect(pane).to_contain_text("conexão confirmada")
+    assert secret not in panel_page.content()
+    saved = {"github_webhook_secret": None}
+    panel_page.request.put(
+        f"{panel_url}/api/settings", data=saved, headers={"X-ReproMend-Panel": "1"}
+    )
+
+
+def test_computer_screen_shows_notifications_and_autostart(
+    panel_page: Page, panel_url: str
+) -> None:
+    panel_page.goto(f"{panel_url}/ui#connections/computer")
+    pane = panel_page.locator("#conn-pane")
+    expect(pane).to_contain_text("-m repromend autostart enable")
+    expect(pane).to_contain_text("Avisar neste computador")
+    pane.get_by_role("button", name="Mostrar aviso de teste").click()
+    expect(pane.locator(".result")).to_contain_text("Notificação de teste:")

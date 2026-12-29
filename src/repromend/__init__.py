@@ -4,6 +4,6 @@
 
 """ReproMend: scoped real-time debugging and self-healing framework."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __author__ = "Vitor Alberto Boarreto"
 __license__ = "MIT"

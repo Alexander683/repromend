@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from repromend.daemon.orchestrator.loop import HealingOrchestrator, PatchProposal
+from repromend.daemon.sandbox import runner as sandbox_runner
 from repromend.daemon.sandbox.runner import (
     TIMEOUT_EXIT_CODE,
     SandboxRunner,
@@ -104,17 +105,18 @@ class _SlowContainer:
         self.delay = delay
         self.killed = False
 
-    def exec_run(self, cmd: list[str], demux: bool) -> tuple[int, tuple[bytes, bytes]]:
+    def exec_tail(self, cmd: list[str]) -> tuple[int, bytes, bytes]:
         deadline = time.monotonic() + self.delay
         while time.monotonic() < deadline and not self.killed:
             time.sleep(0.01)
-        return (137 if self.killed else 0), (b"out", b"")
+        return (137 if self.killed else 0), b"out", b""
 
     def kill(self) -> None:
         self.killed = True
 
 
-def test_exec_times_out_and_kills_container() -> None:
+def test_exec_times_out_and_kills_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_runner, "exec_tail", _SlowContainer.exec_tail)
     runner = SandboxRunner.__new__(SandboxRunner)
     container = _SlowContainer(delay=5)
 
@@ -127,7 +129,8 @@ def test_exec_times_out_and_kills_container() -> None:
     assert "1s" in result.stderr
 
 
-def test_exec_within_timeout_returns_output() -> None:
+def test_exec_within_timeout_returns_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_runner, "exec_tail", _SlowContainer.exec_tail)
     runner = SandboxRunner.__new__(SandboxRunner)
     container = _SlowContainer(delay=0)
 

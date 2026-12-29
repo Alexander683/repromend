@@ -461,6 +461,12 @@ def api_gate(panel_daemon: tuple[str, ApiDelayGate]) -> Iterator[ApiDelayGate]:
         gate.release()
 
 
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args: dict[str, Any]) -> dict[str, Any]:
+    """O painel segue o idioma do navegador: estes testes conferem os textos em português."""
+    return {**browser_context_args, "locale": "pt-BR"}
+
+
 @pytest.fixture
 def panel_page(page: Page) -> Page:
     """Bloqueia qualquer requisição fora de 127.0.0.1 (inclusive Google Fonts)."""

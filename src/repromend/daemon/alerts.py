@@ -14,15 +14,20 @@ do erro, o caminho da requisição e a causa escrita pelo modelo passam por
 `mask_personal_data` (e-mail, CPF, CNPJ, cartão, telefone, IP). `REPROMEND_ALERT_DETAIL`:
 `masked` (padrão), `minimal` (sem mensagem nem causa, só tipo e local) ou `full`.
 
-Falha no envio nunca derruba o ciclo: vira um passo "alert" na linha do tempo.
+Slack e Discord recebem só o texto, no formato que cada um aceita. Uma falha passageira do
+receptor (rede, 429, 5xx) é tentada de novo. Falha no envio nunca derruba o ciclo: vira um
+passo "alert" na linha do tempo. Sem webhook, o aviso aparece no computador (`desktop`).
 """
 
 import os
+import time
 from collections.abc import Callable
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 
+from repromend.daemon import desktop
 from repromend.daemon.orchestrator.loop import HealingOutcome
 from repromend.schemas.events import ErrorEvent, ExternalDiagnosis
 from repromend.sdk.sanitizer import (
@@ -47,6 +52,9 @@ def use_lookup(lookup: Callable[[str], str | None]) -> None:
 
 
 ALERT_TIMEOUT_SECONDS = 5.0
+# Espera antes de cada nova tentativa quando o receptor falha.
+ALERT_RETRY_WAITS = (2.0, 10.0)
+MAX_DISCORD_CHARS = 2000
 MAX_MESSAGE_CHARS = 500
 
 AlertKind = Literal["external", "fixed", "not_fixed", "error"]
@@ -184,23 +192,54 @@ def build_alert(
     }
 
 
-def send_alert(payload: dict[str, Any], url: str, token: str | None = None) -> tuple[bool, str]:
+def body_for(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """O corpo no formato do receptor. O Discord recusa um POST sem `content`."""
+    host = (urlsplit(url).hostname or "").lower()
+    text = str(payload.get("text") or payload.get("title") or "ReproMend")
+    if host == "hooks.slack.com":
+        # No Slack, "<!channel>" e "<@id>" no texto do erro chamariam pessoas.
+        return {"text": text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}
+    if host in ("discord.com", "discordapp.com") or host.endswith(".discord.com"):
+        return {"content": text[:MAX_DISCORD_CHARS], "allowed_mentions": {"parse": []}}
+    return payload
+
+
+def send_alert(
+    payload: dict[str, Any],
+    url: str,
+    token: str | None = None,
+    retry_waits: tuple[float, ...] = (),
+) -> tuple[bool, str]:
+    """Envia o alerta. Com `retry_waits`, tenta de novo quando a falha pode ser passageira."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    try:
-        response = httpx.post(url, json=payload, headers=headers, timeout=ALERT_TIMEOUT_SECONDS)
-    except httpx.HTTPError as exc:
-        return False, f"falha ao enviar: {type(exc).__name__}"
-    if response.is_success:
-        return True, f"enviado (HTTP {response.status_code})"
-    return False, f"o webhook respondeu HTTP {response.status_code}"
+    body = body_for(url, payload)
+    detail = ""
+    for wait in (0.0, *retry_waits):
+        if wait:
+            time.sleep(wait)
+        try:
+            response = httpx.post(url, json=body, headers=headers, timeout=ALERT_TIMEOUT_SECONDS)
+        except httpx.HTTPError as exc:
+            detail = f"falha ao enviar: {type(exc).__name__}"
+            continue
+        if response.is_success:
+            return True, f"enviado (HTTP {response.status_code})"
+        detail = f"o webhook respondeu HTTP {response.status_code}"
+        # Endereço ou token errado: insistir não muda a resposta.
+        if response.status_code != 429 and response.status_code < 500:
+            break
+    return False, detail
 
 
 def notify(payload: dict[str, Any], progress: Any) -> None:
-    """Envia o alerta se houver webhook configurado e registra o resultado na linha do tempo."""
+    """Avisa neste computador e, se houver webhook, envia o alerta e registra o resultado."""
+    desktop.notify_result(payload)
     url = webhook_url()
     if url is None:
         return
-    ok, detail = send_alert(payload, url, _lookup(ALERT_TOKEN_ENV) or None)
+    ok, detail = send_alert(
+        payload, url, _lookup(ALERT_TOKEN_ENV) or None, retry_waits=ALERT_RETRY_WAITS
+    )
     progress("alert", {"sent": ok, "kind": payload["kind"], "message": detail})
 
 

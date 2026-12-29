@@ -23,7 +23,9 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     network.name = "validation-network"
     postgres, app = Mock(), Mock()
     postgres.exec_run.return_value = (0, b"")
-    app.exec_run.return_value = (0, (b"ok", b""))
+    app.exec_run.return_value = (0, b"")
+    app.exec_tail.return_value = (0, b"ok", b"")
+    monkeypatch.setattr(runner, "exec_tail", lambda container, cmd: container.exec_tail(cmd))
     client.containers.run.side_effect = [postgres, app]
     monkeypatch.setattr(runner.docker, "from_env", lambda: client)
     monkeypatch.setenv(runner.WORK_DIR_ENV, str(tmp_path / "work"))
@@ -86,10 +88,10 @@ def test_validation_creates_isolated_resources_and_removes_them(sandbox) -> None
 def test_failed_command_releases_all_resources(sandbox, failed_stage: str) -> None:
     validator, client, postgres, app, work = sandbox
 
-    def execute(cmd: list[str], **kwargs: object):
-        return (1 if cmd == ["sh", "-lc", failed_stage] else 0), (b"", b"")
+    def execute(cmd: list[str]):
+        return (1 if cmd == ["sh", "-lc", failed_stage] else 0), b"", b""
 
-    app.exec_run.side_effect = execute
+    app.exec_tail.side_effect = execute
     result = validate(validator)
     assert not result.success
     assert result.failed_stage == failed_stage
