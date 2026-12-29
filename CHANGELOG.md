@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.3.3] — Pre-release
+
+### Added
+- `capture_exception` in `repromend.sdk` reports errors from scripts, queue consumers and scheduled jobs, outside HTTP requests.
+- **Carregar mais** on the panel reaches incidents beyond the newest 200; `GET /api/incidents` accepts `offset`.
+- The proactive mode example is documented in English, with the Portuguese version kept.
+
+### Changed
+- `repromend incidents --status` now rejects an unknown or empty value with exit code 2 and lists the valid ones, instead of printing an empty list.
+- The panel's search, agent and date filters are applied by the daemon, so they also find older incidents.
+- The pre-commit Ruff hooks use the same version as CI and also format the code.
+
+### Fixed
+- `repromend incidents` no longer crashes when redirected output cannot represent a character in a file name.
+- An event outside every agent's `owner_paths` is answered normally when its counter cannot be saved, instead of returning 500.
+- A long sandbox command wraps in the incident detail instead of causing horizontal scroll.
+- SDK warnings no longer show credentials or query parameters from the daemon address.
+
 ## [0.3.2] — Pre-release
 
 ### Changed
