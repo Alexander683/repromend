@@ -291,6 +291,30 @@ def test_weak_repro_test_is_asked_again(tmp_path: Path) -> None:
     assert "SEU TESTE ANTERIOR FOI RECUSADO" not in prompts[0]
 
 
+def test_invalid_python_in_the_repro_test_is_asked_again(tmp_path: Path) -> None:
+    orchestrator = HealingOrchestrator(model="anthropic/x", runner=None, state_dir=tmp_path)  # type: ignore[arg-type]
+    broken = ReproTestProposal(
+        test_filename="test_x.py", test_code="from app import f\n\ndef:\n", rationale=""
+    )
+    good = ReproTestProposal(
+        test_filename="test_x.py", test_code="def test_x():\n    assert f() == 1\n", rationale=""
+    )
+    answers = [broken, good]
+    prompts: list[str] = []
+
+    def fake(prompt: str, schema: Any) -> ReproTestProposal:
+        prompts.append(prompt)
+        return answers.pop(0)
+
+    orchestrator._call_structured_llm = fake  # type: ignore[method-assign,assignment]
+    steps: list[str] = []
+    orchestrator._progress = lambda step, data: steps.append(step)
+
+    assert orchestrator._propose_repro_test(_event(), _context(_agent())) is good
+    assert steps == ["repro_invalid"]
+    assert "não é Python válido" in prompts[1] and "linha 3" in prompts[1]
+
+
 def test_prompts_ask_for_the_right_behavior(tmp_path: Path) -> None:
     orchestrator = HealingOrchestrator(model="anthropic/x", runner=None, state_dir=tmp_path)  # type: ignore[arg-type]
     prompts: list[str] = []

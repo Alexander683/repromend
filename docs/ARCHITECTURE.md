@@ -1,4 +1,4 @@
-# Arquitetura Técnica — Fase Inicial (v0.2)
+# Arquitetura Técnica
 
 A arquitetura segue um padrão **orientado a eventos com máquina de estados explícita**, separando claramente a biblioteca leve instalada na aplicação (`repromend.sdk`) do serviço orquestrador (`repromend.daemon`).
 
@@ -33,7 +33,7 @@ A arquitetura segue um padrão **orientado a eventos com máquina de estados exp
 
 5. **Fase GREEN — Iteração com Guardrails (`daemon/orchestrator/loop.py`)**
    - Até `max_iterations` tentativas, o LLM recebe `stdout/stderr` real e devolve um `PatchProposal` validado por Pydantic.
-   - O validador de guardrails bloqueia alterações fora de `owner_paths`, *path traversal* (`..`) ou acima de `max_files_modified`.
+   - O validador de guardrails bloqueia alterações fora de `owner_paths`, *path traversal* (`..`) ou acima de `max_files_modified`. Também recusa código novo que execute comandos, desligue testes, silencie checagens, engula exceções ou remova decoradores e dependências de acesso (`orchestrator/patch_safety.py`).
    - A sandbox executa `lint_command`, teste de reprodução, `unit` e `contract`.
 
 6. **Memória e Entrega Auditável (`daemon/vcs/github_pr.py` + `daemon/storage.py`)**
@@ -58,7 +58,7 @@ A arquitetura segue um padrão **orientado a eventos com máquina de estados exp
 
 ---
 
-## 2. Stack da Fase Inicial
+## 2. Stack
 
 | Camada | Tecnologia | Papel |
 | :--- | :--- | :--- |

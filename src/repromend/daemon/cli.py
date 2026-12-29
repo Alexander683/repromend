@@ -4,8 +4,10 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, get_args
@@ -16,7 +18,7 @@ import yaml
 from pydantic import ValidationError
 
 from repromend import __version__
-from repromend.daemon import alerts
+from repromend.daemon import alerts, doctor
 from repromend.daemon.auth import TOKEN_ENV, configured_token, is_loopback_host, token_problem
 from repromend.daemon.orchestrator.loop import HealingOrchestrator, HealingStatus
 from repromend.daemon.preflight import repo_problem
@@ -24,6 +26,7 @@ from repromend.daemon.proactive import auditor as proactive_auditor
 from repromend.daemon.proactive.diff import collect_changesets
 from repromend.daemon.sandbox.runner import SandboxRunner
 from repromend.daemon.scope.ast_mapper import build_scope_context, match_agent_for_file
+from repromend.daemon.settings import SettingsStore
 from repromend.daemon.state_dir import protect_state_dir, state_problem
 from repromend.daemon.storage import INFERRED_INCIDENT_STATUSES, EventStore, load_event_file
 from repromend.daemon.token_usage import TokenBudgetExceeded
@@ -281,6 +284,69 @@ def smoke(
         raise typer.Exit(code=1)
 
 
+@app.command("doctor")
+def doctor_command(
+    repo_path: Annotated[
+        Path | None, typer.Option("--repo", "--repo-path", help="Pasta da aplicação")
+    ] = None,
+    state_dir: Annotated[Path | None, typer.Option(help="Diretório de estado local")] = None,
+    scope_file: Annotated[
+        Path | None, typer.Option(help="Caminho customizado para agent-scope.yaml")
+    ] = None,
+) -> None:
+    """Confere a instalação e diz o que falta. Não chama o modelo nem mostra chaves."""
+    workspace = resolve_workspace(repo_path, state_dir)
+    repo = workspace.repo
+    env_scope = os.getenv("REPROMEND_SCOPE_FILE")
+    scope = scope_file or (Path(env_scope) if env_scope else repo / "agent-scope.yaml")
+    checks = doctor.run_checks(repo, scope, SettingsStore(workspace.state_dir / "settings.json"))
+    for check in checks:
+        typer.echo(f"[{'ok' if check.ok else 'FALTA'}] {check.name}: {check.detail}")
+        if check.action:
+            typer.echo(f"        {check.action}")
+    missing = sum(not check.ok for check in checks)
+    if missing:
+        typer.echo(f"\n{missing} item(ns) para resolver.")
+        raise typer.Exit(code=1)
+    typer.echo("\nTudo certo. Próximo passo: repromend smoke, que roda os testes na sandbox.")
+
+
+def _parse_age(value: str) -> timedelta:
+    match = re.fullmatch(r"([1-9]\d{0,4})d", value.strip())
+    if match is None:
+        raise typer.BadParameter("Use um número de dias, como 90d.", param_hint="--older-than")
+    return timedelta(days=int(match.group(1)))
+
+
+@app.command()
+def prune(
+    older_than: Annotated[str, typer.Option(help="Idade mínima em dias. Ex.: 90d")],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Só mostra o que seria apagado")
+    ] = False,
+    repo_path: Annotated[
+        Path | None, typer.Option("--repo", "--repo-path", help="Pasta da aplicação")
+    ] = None,
+    state_dir: Annotated[Path | None, typer.Option(help="Diretório de estado local")] = None,
+) -> None:
+    """Apaga incidentes e auditorias antigos. Não dá para desfazer; veja antes com --dry-run.
+
+    A memória dos agentes, as configurações e os incidentes sem desfecho ficam.
+    """
+    age = _parse_age(older_than)
+    workspace = resolve_workspace(repo_path, state_dir)
+    result = EventStore(workspace.state_dir, create_dirs=False).prune(age, dry_run=dry_run)
+    typer.echo(f"Pasta de estado: {workspace.state_dir}")
+    for item in result.removed:
+        typer.echo(f"  {item}")
+    typer.echo(f"{'Seriam apagados' if dry_run else 'Apagados'}: {len(result.removed)}")
+    if result.unfinished:
+        typer.echo(f"Mantidos por não terem desfecho: {len(result.unfinished)}")
+    if result.failed:
+        typer.echo(f"Não foi possível apagar: {', '.join(result.failed)}", err=True)
+        raise typer.Exit(code=1)
+
+
 def _incident_field(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         return "-"
@@ -351,7 +417,9 @@ def replay(
     """Reexecuta localmente um ErrorEvent salvo para depurar prompts e correções."""
     workspace = resolve_workspace(repo_path, state_dir)
     resolved_repo, resolved_state = workspace.repo, workspace.state_dir
-    resolved_model: str = model or os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL
+    # As mesmas conexões do painel, e não só as variáveis de ambiente.
+    settings = SettingsStore(resolved_state / "settings.json")
+    resolved_model: str = model or settings.get("llm_model") or DEFAULT_LLM_MODEL
     cfg_path = scope_file or (resolved_repo / "agent-scope.yaml")
     config = _load_scope_config_or_exit(cfg_path)
 
@@ -393,11 +461,14 @@ def replay(
         typer.echo(f"Erro: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     runner = SandboxRunner(resolved_repo)
+    access = settings.access_for(resolved_model)
     orchestrator = HealingOrchestrator(
         model=resolved_model,
         runner=runner,
         state_dir=resolved_state,
-        api_base=os.getenv("LLM_API_BASE") or None,
+        api_base=access.api_base,
+        api_key=access.api_key,
+        known_secrets=tuple(settings.secret_values()),
         progress=lambda step, data: store.append_progress(event.event_id, step, data),
     )
 
@@ -467,7 +538,9 @@ def audit_pr(
     """Audita as alterações de um Pull Request nos agentes com modo proativo ativo."""
     resolved_repo = (repo_path or Path(os.getenv("REPROMEND_REPO_PATH", "."))).resolve()
     resolved_state = state_dir or Path(os.getenv("REPROMEND_STATE_DIR", ".repromend"))
-    resolved_model: str = model or os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL
+    settings = SettingsStore(resolved_state / "settings.json")
+    resolved_model: str = model or settings.get("llm_model") or DEFAULT_LLM_MODEL
+    access = settings.access_for(resolved_model)
     env_scope = os.getenv("REPROMEND_SCOPE_FILE")
     cfg_path = scope_file or (
         Path(env_scope) if env_scope else (resolved_repo / "agent-scope.yaml")
@@ -509,6 +582,7 @@ def audit_pr(
     for changeset in changesets:
         agent = agents_by_name[changeset.agent_name]
         try:
+            runner = SandboxRunner(resolved_repo)
             report = proactive_auditor.audit_changeset(
                 changeset,
                 agent,
@@ -516,6 +590,15 @@ def audit_pr(
                 repo_path=resolved_repo,
                 state_dir=resolved_state,
                 model=resolved_model,
+                runner=runner,
+                orchestrator=HealingOrchestrator(
+                    model=resolved_model,
+                    runner=runner,
+                    state_dir=resolved_state,
+                    api_base=access.api_base,
+                    api_key=access.api_key,
+                    known_secrets=tuple(settings.secret_values()),
+                ),
             )
         except NotImplementedError as exc:
             typer.echo(

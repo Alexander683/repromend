@@ -4242,7 +4242,7 @@
     <div class="brand">
       <span class="brand-mark" id="brand-mark" aria-hidden="true"></span>
       <span class="brand-name">ReproMend</span>
-      <span class="brand-version">v0.3</span>
+      <span class="brand-version">v1.0</span>
     </div>
     <nav class="nav" role="tablist" aria-label="Seções do painel" aria-orientation="vertical">
       <button type="button" role="tab" id="tab-home" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Início</button>
@@ -4385,7 +4385,8 @@
       received: "Evento recebido", context_built: "Contexto do módulo montado",
       llm_request: "Pedido ao LLM", llm_response: "Resposta do LLM",
       llm_retry: "Modelo ocupado, tentando de novo",
-      repro_weak: "Teste sem asserção",
+      repro_weak: "Teste sem asserção", repro_invalid: "Teste inválido",
+      repro_retry: "Teste não reproduziu o bug",
       repro_proposed: "Teste de reprodução proposto", sandbox_started: "Sandbox iniciada",
       sandbox_finished: "Sandbox terminou", repro_confirmed: "Bug reproduzido (RED)",
       repro_failed: "Bug não reproduzido", patch_proposed: "Correção proposta",
@@ -5238,6 +5239,8 @@
         case "repro_weak": return entry.attempt
           ? `não confere nada; pedindo outro (${entry.attempt} de ${entry.of})`
           : "o modelo não mandou um teste com asserção; revise o teste no PR com atenção";
+        case "repro_invalid": return `não é Python válido; pedindo outro (${entry.attempt} de ${entry.of})`;
+        case "repro_retry": return `não falhou com ${entry.expected}; pedindo outro (${entry.attempt} de ${entry.of})`;
         case "llm_retry": return `tentativa ${entry.attempt} de ${entry.of} em ${entry.wait_seconds} s (${entry.reason})`;
         case "context_built": return `${entry.scope_files.length} arquivo(s) do escopo, `
           + `${entry.read_only.length} só leitura, memória ${entry.has_memory ? "com" : "vazia"} · ${entry.model}`;
@@ -5276,6 +5279,7 @@
         return "ok";
       }
       if (step === "queued" || step === "llm_retry" || step === "repro_weak"
+        || step === "repro_invalid" || step === "repro_retry"
         || step === "suspicious_input" || step === "triage"
         || (step === "llm_request" && entry.manual)) {
         return "warn";

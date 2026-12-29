@@ -14,15 +14,15 @@ on: [pull_request]
 permissions: { contents: read, pull-requests: write }
 jobs:
   proactive:
-    uses: Boarreto/repromend/.github/workflows/repromend-proactive.yml@v0.3.3
+    uses: Boarreto/repromend/.github/workflows/repromend-proactive.yml@v1.0.0
     with:
-      repromend-ref: v0.3.3
+      repromend-ref: v1.0.0
       model: gemini/gemini-3.5-flash
     secrets:
       llm_api_key: ${{ secrets.LLM_API_KEY }}
 ```
 
-Pin the same version in both places (`@v0.3.3` and `repromend-ref`), with a tag or a commit SHA. The workflow refuses `main`, because your CI would run — with the model key and permission to comment — whatever happened to be on main that day.
+Pin the same version in both places (`@v1.0.0` and `repromend-ref`), with a tag or a commit SHA. The workflow refuses `main`, because your CI would run — with the model key and permission to comment — whatever happened to be on main that day.
 
 Every push to the PR runs the audit again. Each agent's comment is updated in place, instead of stacking a new one each time. When the bug is gone, the comment says it is clean.
 

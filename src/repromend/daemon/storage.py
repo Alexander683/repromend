@@ -6,8 +6,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,33 @@ def _inside(directory: Path, name: str) -> Path:
 class _IgnoredScope(BaseModel):
     total: int = Field(default=0, ge=0)
     files: list[str] = Field(default_factory=list, max_length=5)
+
+
+class PruneResult(BaseModel):
+    removed: list[str]
+    # Antigos, mas sem desfecho: ficaram.
+    unfinished: list[str]
+    failed: list[str]
+
+
+def _last_activity(paths: list[Path]) -> float:
+    """Data da mudança mais recente entre os arquivos e o conteúdo das pastas."""
+    newest = 0.0
+    for path in paths:
+        try:
+            inner = [p.stat().st_mtime for p in path.rglob("*")] if path.is_dir() else []
+            newest = max(newest, path.stat().st_mtime, *inner)
+        except OSError:
+            return float("inf")  # mudando agora, ou ilegível: na dúvida, fica
+    return newest
+
+
+def _delete(paths: list[Path]) -> None:
+    for path in paths:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 class EventStore:
@@ -186,6 +214,71 @@ class EventStore:
             except json.JSONDecodeError:
                 continue
         return results
+
+    # --- Retenção ---
+
+    def _incident_files(self, event_id: str) -> list[Path]:
+        """Tudo o que um incidente deixou no disco. O evento vem por último: se algo falhar
+        no meio, o incidente continua na lista e a próxima limpeza termina o serviço."""
+        candidates = [
+            self._path(self.llm_dir, event_id),
+            _inside(self.drafts_dir, f"pr_{event_id}.md"),
+            self._path(self.progress_dir, event_id, ".jsonl"),
+            self._path(self.outcomes_dir, event_id, ".json"),
+            self._path(self.events_dir, event_id, ".json"),
+        ]
+        return [path for path in candidates if path.exists()]
+
+    def delete_incident(self, event_id: str) -> None:
+        """Apaga o incidente inteiro. A memória do agente e as configurações ficam."""
+        _delete(self._incident_files(event_id))
+
+    def prune(
+        self, older_than: timedelta, *, dry_run: bool = False, now: datetime | None = None
+    ) -> "PruneResult":
+        """Apaga incidentes e auditorias de PR sem atividade há mais de `older_than`.
+
+        Incidente sem desfecho nunca é apagado: pode estar rodando ou esperando uma resposta
+        no modo manual.
+        """
+        cutoff = ((now or datetime.now(UTC)) - older_than).timestamp()
+        pending = set(self.pending_event_ids())
+        removed: list[str] = []
+        unfinished: list[str] = []
+        failed: list[str] = []
+
+        def drop(label: str, paths: list[Path]) -> None:
+            try:
+                if not dry_run:
+                    _delete(paths)
+            except OSError as exc:
+                logger.warning("Não foi possível apagar %s: %s", label, type(exc).__name__)
+                failed.append(label)
+            else:
+                removed.append(label)
+
+        for event_file in sorted(self.events_dir.glob("*.json")):
+            event_id = event_file.stem
+            if not is_safe_event_id(event_id):
+                continue
+            paths = self._incident_files(event_id)
+            if _last_activity(paths) >= cutoff:
+                continue
+            if event_id in pending:
+                unfinished.append(event_id)
+                continue
+            drop(event_id, paths)
+
+        # Auditorias de PR: relatório, conversa com o modelo e rascunho do comentário.
+        audits = [
+            *self.proactive_dir.glob("*.json"),
+            *self.llm_dir.glob("proactive-*"),
+            *self.drafts_dir.glob("proactive_*.md"),
+        ]
+        for path in sorted(audits):
+            if not path.is_symlink() and _last_activity([path]) < cutoff:
+                drop(f"{path.parent.name}/{path.name}", [path])
+        return PruneResult(removed=removed, unfinished=unfinished, failed=failed)
 
     # --- Linha do tempo do incidente (painel /ui) ---
 

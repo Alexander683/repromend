@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from repromend.daemon.orchestrator.loop import HealingOrchestrator
+from repromend.daemon.orchestrator.patch_safety import unsafe_test
 from repromend.daemon.proactive.edge_case_gen import EdgeCaseProber
 from repromend.daemon.proactive.pr_analyzer import (
     MAX_FILE_CHARS,
@@ -129,6 +130,9 @@ def audit_changeset(
     # O modelo pode mandar mais do que o teto, ou testes de arquivos fora do PR.
     in_pr = {f.path for f in python_files}
     candidates = [c for c in proposal.candidates if c.file in in_pr][:max_tests]
+    if agent.guardrails.block_unsafe_changes:
+        # O teste aparece no comentário do PR para alguém copiar.
+        candidates = [c for c in candidates if unsafe_test(c.test_code) is None]
     say("proactive_proposed", tests=len(candidates))
     if not candidates:
         return report("clean", "O modelo não viu risco que valesse um teste neste PR.")

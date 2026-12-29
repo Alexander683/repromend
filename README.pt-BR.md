@@ -4,6 +4,9 @@
 
 <p align="center"><img src="docs/assets/repromend.gif" width="640" alt="Animação em pixel art: um bug entra num módulo, o agente reproduz o erro num teste (RED), corrige e passa em lint, unit e contrato (GREEN) e entrega um Pull Request." /></p>
 
+> [!IMPORTANT]
+> 🎉 **O ReproMend 1.0 saiu**, a primeira versão estável. Veja [as novidades](https://github.com/Boarreto/repromend/releases/tag/v1.0.0). Obrigado a todos que contribuíram!
+
 > **Guardião autônomo open-source de debug em tempo real com escopo declarativo por módulo.**
 
 O **ReproMend** é uma alternativa open-source, *self-hosted* e agnóstica de telemetria/LLM a ferramentas proprietárias como *Sentry Seer Autofix* e *Datadog Bits Code*.
@@ -12,13 +15,17 @@ Em vez de expor o repositório inteiro para um agente genérico, você designa *
 
 ---
 
-## Status — v0.3.3, pré-lançamento
+## Status — v1.0.0, estável para Python
 
 O ciclo completo já rodou num incidente real do ERP piloto (Python/FastAPI + PostgreSQL): o SDK capturou o erro, o agente do módulo reproduziu o bug num teste que falhava (RED), a correção passou em lint, reprodução, testes unitários e de contrato na sandbox (GREEN) e o rascunho do PR foi gerado. Na [demo](examples/demo/), o mesmo ciclo abriu um PR real no GitHub, com o teste de regressão e a correção.
 
 Com um modelo de API (Gemini, via LiteLLM), o ciclo rodou de ponta a ponta num projeto de teste com três módulos e um bug em cada: o modelo escreveu o teste de reprodução, a correção passou na sandbox e o rascunho do PR saiu sem intervenção. As primeiras rodadas mostraram que um teste que só chama a função deixa passar uma correção que esconde o erro; desde então o teste precisa conferir o resultado esperado e é recusado sem `assert` nem `pytest.raises`.
 
-Ainda não validado de ponta a ponta: o ciclo com um modelo local (Ollama) e o **modo proativo em PRs** de ponta a ponta com Docker, modelo e Pull Request reais no GitHub (issue #4). No piloto e na demo, as respostas foram dadas no **modo manual**.
+O **modo proativo** também rodou nesse projeto com modelo e Docker reais: provou, com um teste que falhava, um bug plantado numa função nova.
+
+A versão 1.0 vale para aplicações Python ASGI com testes em `pytest`. O formato do `agent-scope.yaml`, a CLI, as variáveis de ambiente e o SDK seguem o Versionamento Semântico: mudança incompatível só numa nova versão maior.
+
+Ainda não validado de ponta a ponta: o ciclo com um modelo local (Ollama) e o modo proativo comentando num Pull Request real do GitHub (issue #4). No piloto e na demo, as respostas foram dadas no **modo manual**. Outras linguagens e integrações ficam para as versões 1.x ([roadmap](docs/ROADMAP.md)).
 
 O que existe hoje:
 
@@ -50,11 +57,11 @@ repromend/
 │   ├── ROADMAP.md                         # Roadmap Master (Fase Inicial + Índice Posterior)
 │   └── roadmaps/
 │       ├── 01_PROACTIVE_PR_MODE.md        # Etapa 1 (v0.3): Modo Proativo em PRs e Mutation Testing
-│       ├── 02_MULTILANG_TREESITTER.md     # Etapa 2 (v0.4): Multi-linguagem com Tree-sitter
-│       ├── 03_OBSERVABILITY_ADAPTERS.md   # Etapa 3 (v0.5): OTel, Sentry, Loki e Logs JSON
-│       ├── 04_SANDBOX_AND_QUEUE_SCALE.md  # Etapa 4 (v0.6): Redis/ARQ, Postgres TEMPLATE e Firecracker/E2B
-│       ├── 05_SEMANTIC_MEMORY_MULTIAGENT.md # Etapa 5 (v0.7): Memória Vetorial e Coordenação Multi-Agente
-│       └── 06_GOVERNANCE_SECURITY_METRICS.md # Etapa 6 (v1.0): Orçamento, Dashboard e Hardening Enterprise
+│       ├── 02_MULTILANG_TREESITTER.md     # Etapa 2 (1.x): Multi-linguagem com Tree-sitter
+│       ├── 03_OBSERVABILITY_ADAPTERS.md   # Etapa 3 (1.x): OTel, Sentry, Loki e Logs JSON
+│       ├── 04_SANDBOX_AND_QUEUE_SCALE.md  # Etapa 4 (1.x): Redis/ARQ, Postgres TEMPLATE e Firecracker/E2B
+│       ├── 05_SEMANTIC_MEMORY_MULTIAGENT.md # Etapa 5 (1.x): Memória Vetorial e Coordenação Multi-Agente
+│       └── 06_GOVERNANCE_SECURITY_METRICS.md # Etapa 6 (v1.0, 1.x): Orçamento, Dashboard e Hardening Enterprise
 ├── examples/demo/                         # Demo: API de estoque com bug proposital
 ├── examples/erp/                          # agent-scope.yaml, Dockerfile e Compose de exemplo para um ERP
 ├── examples/proactive/                    # Exemplo de uso da GitHub Action reutilizável do modo proativo
@@ -92,6 +99,7 @@ python -m venv .venv
 pip install -e ".[sdk,daemon,dev]"
 repromend --help     # init, validate-config, serve, smoke, replay, audit-pr e alert-test
 repromend --version  # versão instalada, a mesma que o GET /health informa
+repromend doctor     # depois dos passos 2 a 4: confere Docker, repositório, agentes, imagem e modelo
 pytest -q            # opcional: a suíte não precisa de Docker nem de modelo
 ```
 
@@ -327,14 +335,18 @@ O `alert-test` lê só as variáveis de ambiente; o que foi salvo no painel se t
 
 ### Outros comandos
 
+Se algo não funcionar, comece pelo `repromend doctor`. Ele diz o que falta e como resolver, sem chamar o modelo nem mostrar chaves.
+
 ```powershell
+repromend doctor                # confere a instalação; sai com 1 quando falta algo
+repromend prune --older-than 90d --dry-run   # lista os incidentes antigos que seriam apagados; sem --dry-run, apaga
 repromend incidents             # lista os 20 incidentes locais mais recentes, mesmo com o daemon parado
 repromend incidents --status error --limit 5  # mostra os cinco erros mais recentes
 repromend replay <event_id>     # reexecuta um incidente salvo, ou passe o caminho do .json em <pasta de estado>\events\
 repromend audit-pr --base main --head HEAD   # audita proativamente as mudanças de um PR por módulo antes do merge
 ```
 
-O `replay` roda o ciclo no próprio terminal, sem o daemon. Ele usa a mesma aplicação e a mesma pasta de estado do `repromend serve` (outras: `--repo` e `--state-dir`), lê o `agent-scope.yaml` da raiz do repositório (outro: `--scope-file`) e só conhece as variáveis de ambiente: modelo (`LLM_MODEL` ou `--model`), chave do provedor e `GITHUB_*`. O que foi salvo no painel não vale para ele. Por padrão, o resultado vira rascunho; `--open-pr` abre o PR. Ele respeita a triagem; `--skip-triage` roda o ciclo mesmo numa falha externa.
+O `replay` roda o ciclo no próprio terminal, sem o daemon. Ele usa a mesma aplicação e a mesma pasta de estado do `repromend serve` (outras: `--repo` e `--state-dir`), lê o `agent-scope.yaml` da raiz do repositório (outro: `--scope-file`) e usa o modelo e a chave salvos no painel ou, sem eles, os das variáveis de ambiente (outro modelo: `--model`). Para abrir o PR, só valem as variáveis `GITHUB_*`. Por padrão, o resultado vira rascunho; `--open-pr` abre o PR. Ele respeita a triagem; `--skip-triage` roda o ciclo mesmo numa falha externa.
 
 Rodar o mesmo incidente de novo com PR real não falha por "branch já existe": se o PR dele ainda está aberto e só mexe em arquivos que a correção nova também traz, ele recebe os commits novos. Senão (PR fechado, mergeado ou com outros arquivos), sai um PR novo numa branch com sufixo (`-2`, `-3`...), e o PR antigo que ainda estava aberto ganha um comentário apontando o novo.
 
@@ -405,6 +417,8 @@ Mais detalhes e como reportar falhas em [SECURITY.md](SECURITY.md).
 
 ## Limitações conhecidas
 
+- Mudanças que acrescentam execução de comandos (`eval`, `subprocess`, `os.system`), teste pulado, checagem silenciada (`# noqa`, `# type: ignore`) ou exceção engolida, ou que removem um decorador ou uma dependência `Depends`/`Security`, são recusadas. É uma análise estática do código novo: reduz o risco, e a revisão humana continua obrigatória. Para desligar num agente, use `guardrails.block_unsafe_changes: false`.
+- `proactive.run_mutation_testing` é aceito, mas ainda não foi implementado.
 - Só Python, com aplicações ASGI (FastAPI/Starlette) e testes em `pytest`.
 - O contexto enviado ao modelo é lido da cópia de trabalho do repositório, não do `commit_sha` do incidente; a sandbox, sim, roda no commit do incidente.
 - Os ciclos de correção rodam um de cada vez (`REPROMEND_MAX_CONCURRENT_JOBS`, padrão 1), sem fila externa. Se o daemon reiniciar, ele retoma do começo os incidentes das últimas 24 h que ficaram sem desfecho (`REPROMEND_RESUME_ON_START`, `REPROMEND_RESUME_MAX_AGE_HOURS`). Um ciclo interrompido no meio pode, então, chamar o modelo de novo. Depois de duas interrupções no mesmo incidente, ele desiste e marca erro.
@@ -417,7 +431,7 @@ Mais detalhes e como reportar falhas em [SECURITY.md](SECURITY.md).
 ## Documentação e Roadmaps
 
 - [Visão do Produto e Comparativo de Mercado](docs/VISION_AND_MARKET.md)
-- [Arquitetura Técnica (v0.2)](docs/ARCHITECTURE.md)
+- [Arquitetura Técnica](docs/ARCHITECTURE.md)
 - [Benchmark no ERP Piloto (5 Cases)](docs/ERP_BENCHMARK_CASES.md)
 - [Padrões de bug que o agente confere: checklist e regras por projeto](docs/LICOES.md)
 - [Painel: como abrir e o que se configura nele](docs/panel.md)

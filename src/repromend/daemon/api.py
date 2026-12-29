@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -103,13 +104,48 @@ MAX_RESUMES = 2
 SANDBOX_INSTANCE = "daemon-" + hashlib.sha256(str(STATE_DIR.resolve()).encode()).hexdigest()[:12]
 
 
+# Sem a variável (ou com 0), nada é apagado.
+RETENTION_ENV = "REPROMEND_RETENTION_DAYS"
+RETENTION_INTERVAL_SECONDS = 24 * 3600
+
+
+def _retention_days() -> int:
+    raw = (os.getenv(RETENTION_ENV) or "").strip()
+    if not raw:
+        return 0
+    if not raw.isdecimal() or len(raw) > 5:
+        logger.warning("%s inválido: use dias inteiros. Nada será apagado.", RETENTION_ENV)
+        return 0
+    return int(raw)
+
+
+def _prune_loop(days: int, stop: threading.Event) -> None:
+    """Limpa ao iniciar e uma vez por dia: o daemon costuma ficar meses no ar."""
+    while True:
+        try:
+            result = event_store.prune(timedelta(days=days))
+            if result.removed:
+                logger.info("Retenção de %s dias: %s apagado(s)", days, len(result.removed))
+        except Exception as exc:
+            logger.warning("A limpeza de incidentes antigos falhou: %s", type(exc).__name__)
+        if stop.wait(RETENTION_INTERVAL_SECONDS):
+            return
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Antes de aceitar eventos: depois, a limpeza poderia derrubar a sandbox de um ciclo novo.
     _remove_sandbox_leftovers()
     if RESUME_ON_START:
         threading.Thread(target=resume_pending_jobs, name="repromend-resume", daemon=True).start()
+    stop_pruning = threading.Event()
+    days = _retention_days()
+    if days:
+        threading.Thread(
+            target=_prune_loop, args=(days, stop_pruning), name="repromend-prune", daemon=True
+        ).start()
     yield
+    stop_pruning.set()
 
 
 app = FastAPI(title="ReproMend Daemon", version=__version__, lifespan=lifespan)

@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import shlex
+import subprocess
 import time
 from collections.abc import Callable
 from fnmatch import fnmatch
@@ -15,7 +16,9 @@ from typing import Any, Literal, TypeVar
 import litellm
 from pydantic import BaseModel, Field
 
+from repromend.daemon.git_repo import read_file, resolve_commit
 from repromend.daemon.orchestrator.manual_llm import ManualLLMExchange, is_manual_model
+from repromend.daemon.orchestrator.patch_safety import unsafe_change, unsafe_test
 from repromend.daemon.orchestrator.untrusted import (
     injection_hints,
     new_nonce,
@@ -81,11 +84,33 @@ REPRO_CHECKLIST = (
 )
 # Quantas vezes pedir outro teste quando o modelo devolve um sem asserção.
 MAX_REPRO_REWRITES = 2
+# Quantos testes de reprodução diferentes rodam na sandbox antes de desistir do incidente.
+MAX_RED_ATTEMPTS = 3
 WEAK_REPRO_FEEDBACK = (
     "SEU TESTE ANTERIOR FOI RECUSADO: nenhuma função de teste tem `assert` nem "
     "`pytest.raises`. Ele só chama o código e aceitaria qualquer conserto, inclusive um que "
     "esconde o erro. Escreva de novo conferindo o comportamento certo depois da correção."
 )
+
+INVALID_REPRO_FEEDBACK = (
+    "SEU TESTE ANTERIOR FOI RECUSADO: não é Python válido ({reason}). Mande o arquivo de teste "
+    "completo, com cada função `test_*` definida por inteiro."
+)
+UNSAFE_REPRO_FEEDBACK = (
+    "SEU TESTE ANTERIOR FOI RECUSADO: {reason}. Escreva de novo sem executar comandos nem "
+    "pular o teste."
+)
+
+
+def syntax_problem(code: str) -> str | None:
+    """Onde o código não compila, ou None."""
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        return f"{exc.msg}, linha {exc.lineno}"
+    except ValueError as exc:  # byte nulo no meio do texto
+        return str(exc)
+    return None
 
 
 def has_assertion(test_code: str) -> bool:
@@ -244,38 +269,59 @@ class HealingOrchestrator:
             self._report("suspicious_input", hints=hints)
 
         # --- FASE RED: gerar e provar o teste de reprodução ---
-        repro = self._propose_repro_test(event, context)
-        repro_name = safe_test_filename(repro.test_filename)
-        repro_rel_path = (Path(agent.test_commands.repro_dir) / repro_name).as_posix()
-        repo_path = getattr(self.runner, "repo_path", None)
-        if repo_path is not None and (Path(repo_path) / repro_rel_path).exists():
-            # Nome de um teste que já existe no repositório (de outro incidente, por
-            # exemplo): o PR o substituiria. O teste novo ganha o id do incidente no nome.
-            repro_name = f"{repro_name.removesuffix('.py')}_{event.event_id[:8]}.py"
-            repro_rel_path = (Path(agent.test_commands.repro_dir) / repro_name).as_posix()
-        # O nome vem do modelo e o comando roda em `sh -lc`: com "x.py || true" o teste
-        # passaria sempre e o GREEN seria falso. Nome saneado e caminho entre aspas.
-        repro_cmd = f"pytest {shlex.quote(repro_rel_path)} -x -q"
-        self._report(
-            "repro_proposed",
-            path=repro_rel_path,
-            rationale=repro.rationale,
-            code=repro.test_code,
-        )
+        red_feedback = ""
+        # No modo manual quem responde é uma pessoa: ela vê a saída e roda o incidente de novo.
+        red_attempts = 1 if is_manual_model(self.model) else MAX_RED_ATTEMPTS
+        for red_attempt in range(1, red_attempts + 1):
+            repro = self._propose_repro_test(event, context, red_feedback)
+            repro_rel_path = self._repro_path(repro, event, agent)
+            # O nome vem do modelo e o comando roda em `sh -lc`: com "x.py || true" o teste
+            # passaria sempre e o GREEN seria falso. Nome saneado e caminho entre aspas.
+            repro_cmd = f"pytest {shlex.quote(repro_rel_path)} -x -q"
+            self._report(
+                "repro_proposed",
+                path=repro_rel_path,
+                rationale=repro.rationale,
+                code=repro.test_code,
+            )
 
-        self._report("sandbox_started", phase="red", attempt=0)
-        red_result = self.runner.run_validation(
-            sandbox_cfg=sandbox_cfg,
-            agent_cfg=agent,
-            commit_sha=event.commit_sha,
-            patches={repro_rel_path: repro.test_code},
-            extra_test_command=repro_cmd,
-        )
-        self._report("sandbox_finished", phase="red", attempt=0, **_sandbox_summary(red_result))
+            # Antes da sandbox: o teste também vai para o PR, e a CI do projeto o rodaria.
+            unsafe = self._unsafe_repro(repro, agent)
+            if unsafe:
+                self._report("guardrail_blocked", attempt=0, reason=unsafe)
+                return HealingOutcome(
+                    injection_hints=hints,
+                    status="guardrail_blocked",
+                    iterations_used=0,
+                    repro_test_path=repro_rel_path,
+                    last_stderr=unsafe,
+                )
 
-        if agent.guardrails.require_repro_test and not self._reproduced_expected_bug(
-            red_result, event.exception_type
-        ):
+            self._report("sandbox_started", phase="red", attempt=0)
+            red_result = self.runner.run_validation(
+                sandbox_cfg=sandbox_cfg,
+                agent_cfg=agent,
+                commit_sha=event.commit_sha,
+                patches={repro_rel_path: repro.test_code},
+                extra_test_command=repro_cmd,
+            )
+            self._report("sandbox_finished", phase="red", attempt=0, **_sandbox_summary(red_result))
+
+            if not agent.guardrails.require_repro_test or self._reproduced_expected_bug(
+                red_result, event.exception_type
+            ):
+                break
+            # Só o teste pode ser refeito: setup, lint ou a suíte do projeto quebrados não mudam.
+            test_at_fault = red_result.success or red_result.failed_stage == "repro"
+            if red_attempt < red_attempts and test_at_fault:
+                self._report(
+                    "repro_retry",
+                    attempt=red_attempt,
+                    of=red_attempts - 1,
+                    expected=event.exception_type,
+                )
+                red_feedback = self._red_feedback(repro, red_result, event)
+                continue
             self._report("repro_failed", expected=event.exception_type)
             return HealingOutcome(
                 injection_hints=hints,
@@ -299,7 +345,9 @@ class HealingOrchestrator:
                 learned_invariant=proposal.learned_invariant,
             )
 
-            guardrail_err = self._validate_guardrails(proposal.files, agent)
+            guardrail_err = self._validate_guardrails(
+                proposal.files, agent, self._originals(proposal.files, event, context)
+            )
             if guardrail_err:
                 self._report("guardrail_blocked", attempt=attempt, reason=guardrail_err)
                 feedback = (
@@ -353,23 +401,66 @@ class HealingOrchestrator:
             last_stderr=feedback,
         )
 
+    def _repro_path(
+        self, repro: ReproTestProposal, event: ErrorEvent, agent: AgentScopeConfig
+    ) -> str:
+        name = safe_test_filename(repro.test_filename)
+        folder = Path(agent.test_commands.repro_dir)
+        repo_path = getattr(self.runner, "repo_path", None)
+        if repo_path is not None and (Path(repo_path) / folder / name).exists():
+            # Nome de um teste que já existe no repositório (de outro incidente, por
+            # exemplo): o PR o substituiria. O teste novo ganha o id do incidente no nome.
+            name = f"{name.removesuffix('.py')}_{event.event_id[:8]}.py"
+        return (folder / name).as_posix()
+
+    def _red_feedback(
+        self, repro: ReproTestProposal, result: SandboxResult, event: ErrorEvent
+    ) -> str:
+        output = self._last_error_output(result)
+        return (
+            f"SEU TESTE ANTERIOR NÃO REPRODUZIU O ERRO: ele precisa falhar com "
+            f"{event.exception_type} no código de hoje. Se a saída mostra um import, nome ou "
+            "argumento errado, conserte isso; se o teste passou, use a entrada que causa o erro.\n"
+            f"TESTE ANTERIOR:\n{repro.test_code}\n\n"
+            f"SAÍDA DA SANDBOX:\n{untrusted_block('saída da sandbox', output, self._nonce)}"
+        )
+
     def _propose_repro_test(
-        self, event: ErrorEvent, context: ScopeContextBundle
+        self, event: ErrorEvent, context: ScopeContextBundle, feedback: str = ""
     ) -> ReproTestProposal:
-        """Pede o teste de reprodução; se vier sem asserção, pede outro (até MAX_REPRO_REWRITES).
+        """Pede o teste de reprodução; se vier inválido, inseguro ou sem asserção, pede outro
+        (até MAX_REPRO_REWRITES).
 
         Um teste que só chama a função passa com qualquer conserto, inclusive um que esconde o
         erro: foi assim que correções erradas chegaram a GREEN.
         """
-        repro = self._generate_repro_test(event, context)
+        repro = self._generate_repro_test(event, context, feedback=feedback)
         for attempt in range(1, MAX_REPRO_REWRITES + 1):
-            if has_assertion(repro.test_code):
+            invalid = syntax_problem(repro.test_code)
+            unsafe = self._unsafe_repro(repro, context.agent)
+            if invalid:
+                feedback = INVALID_REPRO_FEEDBACK.format(reason=invalid)
+                self._report("repro_invalid", attempt=attempt, of=MAX_REPRO_REWRITES)
+            elif unsafe:
+                # Se insistir, `heal` para o ciclo antes de rodar o teste.
+                feedback = UNSAFE_REPRO_FEEDBACK.format(reason=unsafe)
+                self._report("guardrail_blocked", attempt=0, reason=unsafe)
+            elif not has_assertion(repro.test_code):
+                feedback = WEAK_REPRO_FEEDBACK
+                self._report("repro_weak", attempt=attempt, of=MAX_REPRO_REWRITES)
+            else:
                 return repro
-            self._report("repro_weak", attempt=attempt, of=MAX_REPRO_REWRITES)
-            repro = self._generate_repro_test(event, context, feedback=WEAK_REPRO_FEEDBACK)
+            repro = self._generate_repro_test(event, context, feedback=feedback)
         if not has_assertion(repro.test_code):
             self._report("repro_weak", attempt=None, of=MAX_REPRO_REWRITES)
         return repro
+
+    @staticmethod
+    def _unsafe_repro(repro: ReproTestProposal, agent: AgentScopeConfig) -> str | None:
+        if not agent.guardrails.block_unsafe_changes:
+            return None
+        unsafe = unsafe_test(repro.test_code)
+        return f"Teste de reprodução inseguro ({unsafe})" if unsafe else None
 
     def _generate_repro_test(
         self,
@@ -501,11 +592,28 @@ class HealingOrchestrator:
         raw_content = response.choices[0].message.content
         return schema.model_validate_json(raw_content)
 
+    def _originals(
+        self, files: dict[str, str], event: ErrorEvent, context: ScopeContextBundle
+    ) -> dict[str, str | None]:
+        """Os arquivos do patch como estavam no commit do incidente."""
+        repo_path = getattr(self.runner, "repo_path", None)
+        if repo_path is None:
+            return {path: context.scope_files.get(path) for path in files}
+        try:
+            commit = resolve_commit(Path(repo_path), event.commit_sha, "commit do incidente")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {path: context.scope_files.get(path) for path in files}
+        return {
+            path: read_file(Path(repo_path), commit, normalize_repo_path(path)) for path in files
+        }
+
     def _validate_guardrails(
         self,
         proposed_files: dict[str, str],
         agent: AgentScopeConfig,
+        originals: dict[str, str | None] | None = None,
     ) -> str | None:
+        """O motivo para recusar o patch, ou None. `originals` é o conteúdo antes dele."""
         if not proposed_files:
             return "Nenhum arquivo foi modificado."
         if len(proposed_files) > agent.guardrails.max_files_modified:
@@ -527,6 +635,12 @@ class HealingOrchestrator:
                     ast.parse(proposed_files[rel_path], filename=clean)
                 except SyntaxError as exc:
                     return f"Python inválido em {rel_path}: {exc.msg} (linha {exc.lineno})"
+                if agent.guardrails.block_unsafe_changes:
+                    unsafe = unsafe_change(
+                        (originals or {}).get(rel_path), proposed_files[rel_path]
+                    )
+                    if unsafe:
+                        return f"Mudança insegura em {rel_path} ({unsafe})"
             leaked = find_leak_patterns(proposed_files[rel_path], self._known_secrets)
             if leaked:
                 return (

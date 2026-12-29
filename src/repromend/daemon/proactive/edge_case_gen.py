@@ -7,6 +7,8 @@ Regra do modo proativo: só vira achado o teste que falha na versão do PR por u
 (ou pela exceção do código testado) e que passava antes dele. Um teste que não roda (erro
 de sintaxe, import, fixture, chamada com argumentos errados) é descartado, e um que também
 falha antes do PR diz mais sobre a expectativa do teste do que sobre o PR: também sai.
+Quando o que o teste usa só passou a existir no PR (função, parâmetro ou atributo novo), não
+há "antes" para comparar: a falha no PR basta.
 """
 
 import re
@@ -34,6 +36,14 @@ _BROKEN_TEST = re.compile(
     r"|got an unexpected keyword argument"
     r"|takes \d+ positional arguments? but \d+ (was|were) given"
     r"|module '[^']+' has no attribute"
+)
+# Na versão anterior ao PR: o teste usa algo que ainda não existia.
+_NEW_INTERFACE = re.compile(
+    r"cannot import name '"
+    r"|\bModuleNotFoundError\b"
+    r"|got an unexpected keyword argument"
+    r"|takes \d+ positional arguments? but \d+ (was|were) given"
+    r"|\bAttributeError: .*has no attribute '"
 )
 _SUMMARY = re.compile(r"^(PASSED|FAILED|ERROR) (\S+?)(?:::\S+)?(?: - (.*))?$", re.MULTILINE)
 _HEADER = re.compile(r"^_{3,} (.+?) _{3,}$", re.MULTILINE)
@@ -90,6 +100,22 @@ def _broken_block(block: str, path: str) -> bool:
     errors = "\n".join(line for line in block.splitlines() if line.startswith("E "))
     frames = _FRAME.findall(block)
     return bool(_BROKEN_TEST.search(errors)) and bool(frames) and frames[-1].endswith(path)
+
+
+def uses_new_interface(base_output: str, path: str) -> bool:
+    """O teste, que roda no PR, parou na base por usar algo que o PR criou.
+
+    O erro precisa nascer na linha do próprio teste: vindo de dentro do app, é falha do app.
+    """
+    for body in _HEADER.split(base_output.replace("\\", "/"))[2::2]:
+        block = _SECTION.split(body)[0]
+        frames = _FRAME.findall(block)
+        if not frames or not frames[-1].endswith(path):
+            continue
+        errors = "\n".join(line for line in block.splitlines() if line.startswith("E "))
+        if _NEW_INTERFACE.search(errors):
+            return True
+    return False
 
 
 def parse_outcomes(output: str, paths: list[str]) -> dict[str, Outcome]:
@@ -212,8 +238,12 @@ class EdgeCaseProber:
         base = self.run(agent, sandbox, base_sha, base_tests, "base")
         for path, candidate in failing.items():
             before = None if base.setup_failed else base.outcomes.get(path)
-            new_code = candidate.file in added_files
-            if before == "passed" or (new_code and before in ("broken", "missing", None)):
+            added_file = candidate.file in added_files
+            if (
+                before == "passed"
+                or (added_file and before in ("broken", "missing", None))
+                or (before in ("broken", "failed") and uses_new_interface(base.output, path))
+            ):
                 result.findings.append(
                     ProactiveFinding(
                         kind=candidate.kind,

@@ -7,6 +7,8 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from repromend.daemon.proactive import auditor
 from repromend.daemon.proactive.edge_case_gen import EdgeCaseProber, parse_outcomes
 from repromend.daemon.proactive.pr_analyzer import (
@@ -207,6 +209,86 @@ def test_new_file_failing_counts_without_base() -> None:
         added_files={novo},
     )
     assert len(result.findings) == 1
+
+
+# Saídas reais da sandbox para uma função nova num arquivo que já existia.
+_COLLECTION_ERROR = f"""
+==================================== ERRORS ====================================
+_____________ ERROR collecting {P1} ______________
+ImportError while importing test module '/workspace/{P1}'.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+{P1}:1: in <module>
+    from app.frete.service import prazo_dias
+E   ImportError: cannot import name 'prazo_dias' from 'app.frete.service' (/workspace/x.py)
+=========================== short test summary info ============================
+ERROR {P1}
+"""
+_NEW_PARAMETER = f"""
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+{P1}:4: in test_a
+    assert cotar("SP", urgente=True) == 0
+E   TypeError: cotar() got an unexpected keyword argument 'urgente'
+=========================== short test summary info ============================
+FAILED {P1}::test_a - TypeError
+"""
+_NEW_ATTRIBUTE = f"""
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+{P1}:4: in test_a
+    assert pedido.prazo() == 0
+E   AttributeError: 'Pedido' object has no attribute 'prazo'
+=========================== short test summary info ============================
+FAILED {P1}::test_a - AttributeError
+"""
+_APP_ERROR = f"""
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+{P1}:4: in test_a
+    assert total(None) == 0
+app/pedido.py:9: in total
+    return pedido.valor
+E   AttributeError: 'NoneType' object has no attribute 'valor'
+=========================== short test summary info ============================
+FAILED {P1}::test_a - AttributeError
+"""
+_BAD_FIXTURE = f"""
+==================================== ERRORS ====================================
+___________________________ ERROR at setup of test_a ___________________________
+{P1}:3: in test_a
+E   fixture 'banco' not found
+=========================== short test summary info ============================
+ERROR {P1}::test_a
+"""
+
+
+@pytest.mark.parametrize(
+    ("base", "found", "pre_existing", "discarded"),
+    [
+        (_COLLECTION_ERROR, 1, 0, 0),
+        (_NEW_PARAMETER, 1, 0, 0),
+        (_NEW_ATTRIBUTE, 1, 0, 0),
+        # O app já quebrava antes do PR, ou o teste não roda na base por outro motivo.
+        (_APP_ERROR, 0, 1, 0),
+        (_BAD_FIXTURE, 0, 0, 1),
+    ],
+)
+def test_bug_in_something_the_pr_adds_to_an_existing_file(
+    base: str, found: int, pre_existing: int, discarded: int
+) -> None:
+    head = f"FAILED {P1}::test_a - AssertionError: assert 2 == 0"
+    result = EdgeCaseProber(_Runner({"bbb222": head, "aaa111": base})).probe(  # type: ignore[arg-type]
+        [_candidate(GOOD)],
+        _agent(),
+        _sandbox(),
+        base_sha="aaa111",
+        head_sha="bbb222",
+        added_files=set(),
+    )
+    assert len(result.findings) == found
+    assert (result.pre_existing, result.discarded) == (pre_existing, discarded)
 
 
 # --- Auditoria inteira ---
