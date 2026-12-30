@@ -58,6 +58,14 @@ class TestCommandsConfig(BaseModel):
 class GuardrailsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_iterations: int = Field(default=4, ge=1, le=10)
+    max_tokens_per_incident: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Limite opcional de tokens (prompt + resposta) que um único incidente pode usar "
+            "num ciclo de correção. Sem valor, não impõe teto por incidente."
+        ),
+    )
     max_files_modified: int = Field(default=3, ge=1, le=10)
     cooldown_minutes: int = Field(default=20, ge=1)
     require_repro_test: bool = True

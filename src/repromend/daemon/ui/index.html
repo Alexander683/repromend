@@ -4425,6 +4425,7 @@
       "Contexto do módulo montado": "Module context built",
       "Pedido ao LLM": "LLM request",
       "Resposta do LLM": "LLM response",
+      "Limite de tokens do incidente": "Incident token limit",
       "Modelo ocupado, tentando de novo": "Model busy, trying again",
       "Teste sem asserção": "Test without assertion",
       "Teste inválido": "Invalid test",
@@ -5267,7 +5268,8 @@
       repro_proposed: tr("Teste de reprodução proposto"), sandbox_started: tr("Sandbox iniciada"),
       sandbox_finished: tr("Sandbox terminou"), repro_confirmed: tr("Bug reproduzido (RED)"),
       repro_failed: tr("Bug não reproduzido"), patch_proposed: tr("Correção proposta"),
-      guardrail_blocked: tr("Guardrail bloqueou"), pr: "Pull Request", error: tr("Erro no ciclo"),
+      guardrail_blocked: tr("Guardrail bloqueou"), token_limit_reached: tr("Limite de tokens do incidente"),
+      pr: "Pull Request", error: tr("Erro no ciclo"),
       triage: tr("Problema externo"), alert: tr("Alerta"), queued: tr("Na fila"),
       resumed: tr("Retomado"), suspicious_input: tr("Texto suspeito"),
       replay: tr("Rodar de novo"),
@@ -6169,7 +6171,9 @@
         case "context_built": return tr`${entry.scope_files.length} arquivo(s) do escopo, `
           + tr`${entry.read_only.length} só leitura, memória ${entry.has_memory ? tr("com") : tr("vazia")} · ${entry.model}`;
         case "llm_request": return `${entry.schema}${entry.manual ? tr(" (manual: aguardando arquivo de resposta)") : ""}`;
-        case "llm_response": return entry.schema;
+        case "llm_response": return entry.tokens_used != null
+          ? `${entry.schema} · ${entry.tokens_used.toLocaleString()} tokens`
+          : entry.schema;
         case "repro_proposed": return `${entry.path} — ${entry.rationale}`;
         case "sandbox_started": return entry.phase === "red" ? tr("fase RED") : tr`fase GREEN, tentativa ${entry.attempt}`;
         case "sandbox_finished": return `${entry.phase.toUpperCase()}${entry.attempt ? " #" + entry.attempt : ""}: `
@@ -6178,6 +6182,7 @@
         case "repro_failed": return tr`o teste não falhou com ${entry.expected}`;
         case "patch_proposed": return tr`tentativa ${entry.attempt}: ${entry.root_cause}`;
         case "guardrail_blocked": return entry.reason;
+        case "token_limit_reached": return entry.reason;
         case "pr": return entry.message;
         case "error": return entry.message;
         case "queued": return tr`esperando: ${entry.running} ciclo(s) em andamento`;
@@ -6193,6 +6198,7 @@
     function stepTone(entry) {
       const step = entry.step || "";
       if (step === "error" || step.endsWith("failed") || step === "guardrail_blocked"
+        || step === "token_limit_reached"
         || (step === "alert" && entry.sent === false)
         || (step === "sandbox_finished" && entry.phase === "green" && !entry.success)) {
         return "bad";
