@@ -19,7 +19,6 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import httpx
-import litellm
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -1243,7 +1242,7 @@ def api_test_llm(ref: ModelRef | None = None) -> dict[str, Any]:
         extra["api_key"] = api_key
     started = time.monotonic()
     try:
-        litellm.completion(
+        _litellm().completion(
             model=model,
             messages=[{"role": "user", "content": "Responda apenas: ok"}],
             max_tokens=5,
@@ -1258,6 +1257,22 @@ def api_test_llm(ref: ModelRef | None = None) -> dict[str, Any]:
         return {"ok": False, "message": _llm_error_message(exc)}
     elapsed = int((time.monotonic() - started) * 1000)
     return {"ok": True, "message": f"{model} respondeu em {elapsed} ms.", "latency_ms": elapsed}
+
+
+def _litellm() -> Any:
+    cached = globals().get("litellm")
+    if cached is not None:
+        return cached
+    import litellm
+
+    globals()["litellm"] = litellm
+    return litellm
+
+
+def __getattr__(name: str) -> Any:
+    if name == "litellm":
+        return _litellm()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @app.post("/api/connections/github/test", dependencies=PANEL_ACTION)
