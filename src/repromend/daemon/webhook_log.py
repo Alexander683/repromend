@@ -25,6 +25,7 @@ WebhookSource = Literal["github", "sentry"]
 SOURCES: tuple[WebhookSource, ...] = ("github", "sentry")
 MAX_DELIVERIES = 20
 MAX_DETAIL_CHARS = 300
+_INTERNAL_FIELDS = frozenset({"audit", "resumed"})
 
 
 def _now() -> str:
@@ -65,6 +66,7 @@ class WebhookLog:
         detail: str = "",
         *,
         event_id: str | None = None,
+        audit: dict[str, Any] | None = None,
     ) -> str:
         """Guarda uma entrega com assinatura válida e devolve o id para `update`."""
         delivery: dict[str, Any] = {
@@ -77,6 +79,8 @@ class WebhookLog:
         }
         if event_id:
             delivery["event_id"] = event_id[:80]
+        if audit is not None:
+            delivery["audit"] = dict(audit)
         with self._lock:
             mine = [item for item in self._deliveries if item["source"] == source]
             others = [item for item in self._deliveries if item["source"] != source]
@@ -105,6 +109,58 @@ class WebhookLog:
                 self._save()
         return changed
 
+    def claim_resumable_audits(self) -> list[tuple[str, dict[str, Any]]]:
+        """Seleciona auditorias de PR interrompidas que ainda podem ser tentadas uma vez.
+
+        Pula auditorias substituídas por uma entrega mais recente do mesmo PR e nunca tenta
+        de novo uma auditoria que já foi retomada antes.
+        """
+        claimed: list[tuple[str, dict[str, Any]]] = []
+        changed = False
+        with self._lock:
+            latest_index: dict[tuple[str, int], int] = {}
+            for idx, item in enumerate(self._deliveries):
+                key = _audit_pr_key(item)
+                if key is not None:
+                    latest_index[key] = idx
+            for idx, item in enumerate(self._deliveries):
+                if item.get("source") != "github" or item.get("result") != "interrupted":
+                    continue
+                audit = _valid_audit(item.get("audit"))
+                key = _audit_pr_key(item)
+                if audit is None or key is None:
+                    continue
+                if latest_index.get(key, idx) > idx:
+                    item["result"] = "ignored"
+                    item["detail"] = f"PR #{audit['pr_number']}: substituído por commit mais novo."
+                    changed = True
+                    continue
+                if item.get("resumed"):
+                    continue
+                item["result"] = "queued"
+                item["resumed"] = True
+                changed = True
+                claimed.append((str(item["id"]), dict(audit)))
+            if changed:
+                self._save()
+        return claimed
+
+    def is_superseded_audit(self, delivery_id: str) -> bool:
+        """Indica se já chegou uma entrega mais nova do mesmo PR após `delivery_id`."""
+        with self._lock:
+            target_idx = None
+            target_key = None
+            for idx, item in enumerate(self._deliveries):
+                if item.get("id") == delivery_id:
+                    target_idx = idx
+                    target_key = _audit_pr_key(item)
+                    break
+            if target_idx is None or target_key is None:
+                return False
+            return any(
+                _audit_pr_key(item) == target_key for item in self._deliveries[target_idx + 1 :]
+            )
+
     def reject(self, source: WebhookSource) -> None:
         """Conta uma entrega com assinatura ausente ou errada (só em memória)."""
         with self._lock:
@@ -114,5 +170,45 @@ class WebhookLog:
     def view(self, source: WebhookSource) -> dict[str, Any]:
         """As entregas de uma origem, da mais nova para a mais antiga."""
         with self._lock:
-            mine = [dict(item) for item in self._deliveries if item["source"] == source]
+            mine = [
+                {k: v for k, v in item.items() if k not in _INTERNAL_FIELDS}
+                for item in self._deliveries
+                if item["source"] == source
+            ]
             return {"deliveries": mine[::-1], "rejected": self._rejected.get(source)}
+
+
+def _valid_audit(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    base_sha = raw.get("base_sha")
+    head_sha = raw.get("head_sha")
+    pr_number = raw.get("pr_number")
+    if (
+        not isinstance(base_sha, str)
+        or not base_sha
+        or not isinstance(head_sha, str)
+        or not head_sha
+        or not isinstance(pr_number, int)
+        or isinstance(pr_number, bool)
+        or pr_number <= 0
+    ):
+        return None
+    repo = raw.get("repo_full_name")
+    title = raw.get("title")
+    return {
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "pr_number": pr_number,
+        "repo_full_name": repo if isinstance(repo, str) and repo else None,
+        "title": title if isinstance(title, str) else "",
+    }
+
+
+def _audit_pr_key(item: dict[str, Any]) -> tuple[str, int] | None:
+    if item.get("source") != "github":
+        return None
+    audit = _valid_audit(item.get("audit"))
+    if audit is None:
+        return None
+    return ((audit["repo_full_name"] or "").lower(), int(audit["pr_number"]))

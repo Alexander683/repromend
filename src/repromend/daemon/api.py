@@ -331,6 +331,33 @@ def resume_pending_jobs() -> list[str]:
         _dispatch(event)
     if resumed:
         logger.info("Retomados %s incidente(s) de antes do reinício", len(resumed))
+    resume_pending_audits()
+    return resumed
+
+
+def resume_pending_audits() -> list[str]:
+    """Reexecuta, no máximo uma vez, auditorias de PR interrompidas antes do reinício."""
+    resumed: list[str] = []
+    for delivery_id, audit in webhook_log.claim_resumable_audits():
+        try:
+            validate_git_ref(audit["base_sha"], "base_sha")
+            validate_git_ref(audit["head_sha"], "head_sha")
+        except ValueError as exc:
+            webhook_log.update(
+                delivery_id, "error", _scrub(f"PR #{audit['pr_number']}: {exc}", max_chars=300)
+            )
+            continue
+        resumed.append(delivery_id)
+        _run_proactive_job(
+            base_sha=audit["base_sha"],
+            head_sha=audit["head_sha"],
+            pr_number=audit["pr_number"],
+            repo_full_name=audit["repo_full_name"],
+            title=audit["title"],
+            delivery_id=delivery_id,
+        )
+    if resumed:
+        logger.info("Retomadas %s auditoria(s) de PR de antes do reinício", len(resumed))
     return resumed
 
 
@@ -1569,6 +1596,11 @@ def _run_proactive_job(
                 _count_job("waiting", -1)
         _count_job("running", 1)
         try:
+            if delivery_id and webhook_log.is_superseded_audit(delivery_id):
+                webhook_log.update(
+                    delivery_id, "ignored", f"PR #{pr_number}: substituído por commit mais novo."
+                )
+                return
             _wait_for_docker()
             summary = _audit_pr_background(
                 base_sha=base_sha,
@@ -1661,7 +1693,19 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks) ->
     raw_title = pr_data.get("title")
     title = raw_title if isinstance(raw_title, str) else ""
 
-    delivery_id = webhook_log.record("github", event_type, "queued", f"PR #{pr_number}")
+    delivery_id = webhook_log.record(
+        "github",
+        event_type,
+        "queued",
+        f"PR #{pr_number}",
+        audit={
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "pr_number": pr_number,
+            "repo_full_name": repo_full_name,
+            "title": title[:300],
+        },
+    )
     background_tasks.add_task(
         _run_proactive_job,
         base_sha=base_sha,
