@@ -219,3 +219,121 @@ def test_budget_block_reaches_the_incident_timeline(
     last = store.read_progress("evt-budget")[-1]
     assert last["step"] == "error"
     assert BUDGET_ENV in str(last) and BLOCK_ENV in str(last)
+
+
+def test_incident_token_limit_stops_before_next_call_and_reports_timeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repromend.daemon.scope.ast_mapper import ScopeContextBundle
+    from repromend.schemas.config import (
+        AgentScopeConfig,
+        GuardrailsConfig,
+        SandboxConfig,
+        TestCommandsConfig,
+    )
+    from repromend.schemas.events import CommandExecution, SandboxResult
+
+    calls: list[int] = []
+
+    def fake_completion(**kwargs: object) -> SimpleNamespace:
+        calls.append(1)
+        schema = kwargs.get("response_format")
+        if getattr(schema, "__name__", "") == "ReproTestProposal":
+            return _response(
+                '{"test_filename": "test_repro.py", '
+                '"test_code": "from app.service import run\\n'
+                'def test_x():\\n    assert run() == 0\\n", '
+                '"rationale": "repro"}',
+                60,
+                40,
+            )
+        return _response(
+            '{"root_cause": "div zero", '
+            '"files": {"app/service.py": "def run():\\n    return 0\\n"}, '
+            '"learned_invariant": "never divide by zero"}',
+            50,
+            50,
+        )
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+
+    class _FakeRunner:
+        repo_path = tmp_path
+
+        def run_validation(self, **_: object) -> SandboxResult:
+            return SandboxResult(
+                run_id="run-1",
+                success=False,
+                failed_stage="repro",
+                executions=[
+                    CommandExecution(
+                        command="pytest",
+                        exit_code=1,
+                        stdout="E       ZeroDivisionError: division by zero",
+                        stderr="",
+                        duration_seconds=0.1,
+                    )
+                ],
+            )
+
+    events: list[tuple[str, dict[str, object]]] = []
+    event = ErrorEvent(
+        event_id="evt-inc-limit",
+        fingerprint="fp",
+        exception_type="ZeroDivisionError",
+        exception_message="division by zero",
+        culprit_file="app/service.py",
+        culprit_function="run",
+        frames=[],
+    )
+
+    # With max_tokens_per_incident=100, the first call spends 100 tokens and blocks the next.
+    agent_limited = AgentScopeConfig(
+        name="svc",
+        owner_paths=["app/service.py"],
+        test_commands=TestCommandsConfig(unit="pytest"),
+        guardrails=GuardrailsConfig(max_iterations=3, max_tokens_per_incident=100),
+    )
+    bundle = ScopeContextBundle(
+        agent=agent_limited,
+        culprit_code="def run():\n    return 1 / 0\n",
+        scope_files={"app/service.py": "def run():\n    return 1 / 0\n"},
+        read_only_signatures={},
+        module_memory="",
+    )
+    orch = HealingOrchestrator(
+        model="gpt-4o-mini",
+        runner=_FakeRunner(),  # type: ignore[arg-type]
+        state_dir=tmp_path,
+        progress=lambda step, data: events.append((step, data)),
+    )
+    with pytest.raises(TokenBudgetExceeded, match=r"100 de 100"):
+        orch.heal(event, SandboxConfig(), bundle)
+
+    assert len(calls) == 1  # model was not called a second time
+    limit_steps = [data for step, data in events if step == "token_limit_reached"]
+    assert len(limit_steps) == 1
+    assert limit_steps[0]["tokens_used"] == 100
+    assert limit_steps[0]["token_limit"] == 100
+    assert "max_tokens_per_incident" in str(limit_steps[0]["reason"])
+
+    # Without max_tokens_per_incident, nothing changes: subsequent calls proceed normally.
+    calls.clear()
+    events.clear()
+    agent_unlimited = AgentScopeConfig(
+        name="svc",
+        owner_paths=["app/service.py"],
+        test_commands=TestCommandsConfig(unit="pytest"),
+        guardrails=GuardrailsConfig(max_iterations=1),
+    )
+    bundle_unlimited = ScopeContextBundle(
+        agent=agent_unlimited,
+        culprit_code="def run():\n    return 1 / 0\n",
+        scope_files={"app/service.py": "def run():\n    return 1 / 0\n"},
+        read_only_signatures={},
+        module_memory="",
+    )
+    outcome = orch.heal(event, SandboxConfig(), bundle_unlimited)
+    assert len(calls) == 2
+    assert outcome.status == "max_iterations_exceeded"
+    assert not any(step == "token_limit_reached" for step, _ in events)

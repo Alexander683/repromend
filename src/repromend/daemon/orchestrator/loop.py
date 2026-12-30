@@ -31,7 +31,7 @@ from repromend.daemon.scope.ast_mapper import (
     memory_file_for,
     normalize_repo_path,
 )
-from repromend.daemon.token_usage import TokenUsageStore
+from repromend.daemon.token_usage import TokenBudgetExceeded, TokenUsageStore
 from repromend.schemas.config import MAX_GUIDANCE_CHARS, AgentScopeConfig, SandboxConfig
 from repromend.schemas.events import ErrorEvent, ExternalDiagnosis, SandboxResult
 from repromend.sdk.sanitizer import find_leak_patterns
@@ -275,6 +275,8 @@ class HealingOrchestrator:
         self._known_secrets = tuple(s for s in known_secrets if s)
         self._nonce = new_nonce()
         self.token_usage = TokenUsageStore(state_dir)
+        self._cycle_tokens = 0
+        self._cycle_token_limit: int | None = None
 
     def _report(self, step: str, **data: Any) -> None:
         if self._progress is not None:
@@ -287,6 +289,8 @@ class HealingOrchestrator:
         context: ScopeContextBundle,
     ) -> HealingOutcome:
         agent = context.agent
+        self._cycle_tokens = 0
+        self._cycle_token_limit = agent.guardrails.max_tokens_per_incident
         self.start_exchange(event.event_id)
         hints = injection_hints(event)
         if hints:
@@ -562,7 +566,8 @@ class HealingOrchestrator:
         manual = self._manual_exchange is not None
         self._report("llm_request", schema=schema.__name__, manual=manual)
         result = self._ask_llm(prompt, schema)
-        self._report("llm_response", schema=schema.__name__)
+        extra = {"tokens_used": self._cycle_tokens} if self._cycle_tokens else {}
+        self._report("llm_response", schema=schema.__name__, **extra)
         return result
 
     def _ask_llm(self, prompt: str, schema: type[SchemaT]) -> SchemaT:
@@ -570,6 +575,19 @@ class HealingOrchestrator:
             return self._manual_exchange.ask(SYSTEM_PROMPT, prompt, schema)
 
         self.token_usage.ensure_budget()
+        if self._cycle_token_limit is not None and self._cycle_tokens >= self._cycle_token_limit:
+            reason = (
+                f"Limite de tokens por incidente atingido ({self._cycle_tokens} de "
+                f"{self._cycle_token_limit} tokens): o modelo não foi chamado de novo "
+                "(guardrails.max_tokens_per_incident)."
+            )
+            self._report(
+                "token_limit_reached",
+                tokens_used=self._cycle_tokens,
+                token_limit=self._cycle_token_limit,
+                reason=reason,
+            )
+            raise TokenBudgetExceeded(reason)
         extra: dict[str, str] = {"api_base": self.api_base} if self.api_base else {}
         if self.api_key:
             extra["api_key"] = self.api_key
@@ -611,10 +629,10 @@ class HealingOrchestrator:
         # Os tokens foram gastos mesmo que a resposta não passe no schema: conta antes.
         usage = getattr(response, "usage", None)
         if usage is not None:
-            self.token_usage.record(
-                getattr(usage, "prompt_tokens", 0) or 0,
-                getattr(usage, "completion_tokens", 0) or 0,
-            )
+            prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
+            completion_tokens = getattr(usage, "completion_tokens", 0) or 0
+            self.token_usage.record(prompt_tokens, completion_tokens)
+            self._cycle_tokens += max(0, prompt_tokens) + max(0, completion_tokens)
         raw_content = response.choices[0].message.content
         return schema.model_validate_json(raw_content)
 
