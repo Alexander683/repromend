@@ -209,6 +209,13 @@ def test_unfinished_github_deliveries_are_marked_interrupted_on_startup(
     assert persisted == {"PR #2": "interrupted", "PR #1: ok": "done"}
 
 
+def test_old_sentry_delivery_is_not_called_interrupted(tmp_path: Path) -> None:
+    log = WebhookLog(tmp_path / "webhooks.json")
+    log.record("sentry", "error", "queued")
+    log.mark_interrupted()
+    assert log.view("sentry")["deliveries"][0]["result"] == "incident"
+
+
 def test_commit_already_in_the_repository_needs_no_fetch(tmp_path: Path) -> None:
     def git(*args: str) -> str:
         command = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t.test"]

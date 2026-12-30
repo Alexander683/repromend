@@ -1241,9 +1241,11 @@ def api_test_llm(ref: ModelRef | None = None) -> dict[str, Any]:
         extra["api_base"] = api_base
     if api_key:
         extra["api_key"] = api_key
+    # Antes do cronômetro: a primeira importação leva segundos e não é demora do modelo.
+    llm = _litellm()
     started = time.monotonic()
     try:
-        _litellm().completion(
+        llm.completion(
             model=model,
             messages=[{"role": "user", "content": "Responda apenas: ok"}],
             max_tokens=5,

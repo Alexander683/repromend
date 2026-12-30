@@ -4390,9 +4390,10 @@
       "conexão confirmada": "connection confirmed",
       "auditado": "audited",
       "falha externa": "external failure",
-      "virou incidente": "became incident",
+      "virou incidente": "became an incident",
       "interrompido": "interrupted",
       "Abrir incidente": "Open incident",
+      "O daemon parou no meio da auditoria. No GitHub, reenvie a entrega em Recent Deliveries.": "The daemon stopped during the audit. On GitHub, send the delivery again in Recent Deliveries.",
       "ignorado": "ignored",
       "repetido": "repeated",
       "falhou": "failed",
@@ -8515,7 +8516,9 @@
         el("div", { class: "who-copy" },
           el("b", {}, item.event),
           el("div", { class: `who-meta${state === "bad" ? " bad" : ""}` },
-            meta, link ? (meta ? " · " : "") : null, link)),
+            meta, link ? (meta ? " · " : "") : null, link),
+          item.result === "interrupted" ? el("div", { class: "who-meta" },
+            tr("O daemon parou no meio da auditoria. No GitHub, reenvie a entrega em Recent Deliveries.")) : null),
         el("span", { class: `pill ${state}` }, text));
     }
 

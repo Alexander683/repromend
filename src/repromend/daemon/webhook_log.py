@@ -93,12 +93,13 @@ class WebhookLog:
                     return
 
     def mark_interrupted(self) -> int:
-        """Marca como interrompida qualquer entrega que ficou em andamento antes do reinício."""
+        """Ao iniciar: nenhuma entrega que ficou em andamento num daemon anterior ainda roda."""
         changed = 0
         with self._lock:
             for item in self._deliveries:
                 if item.get("result") == "queued":
-                    item["result"] = "interrupted"
+                    # Na 1.1.0, a entrega do Sentry que virava incidente ficava "queued".
+                    item["result"] = "incident" if item["source"] == "sentry" else "interrupted"
                     changed += 1
             if changed:
                 self._save()
