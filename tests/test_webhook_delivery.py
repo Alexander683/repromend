@@ -315,12 +315,12 @@ def test_interrupted_pr_audit_resumes_once_without_duplicate_comment(
     crash_log = WebhookLog(crash_log_path)
     crash_id = crash_log.record("github", "pull_request", "queued", "PR #99", audit=audit_payload)
     crash_log.mark_interrupted()
-    claimed = crash_log.claim_resumable_audits()
-    assert [cid for cid, _ in claimed] == [crash_id]
+    assert [cid for cid, _ in crash_log.resumable_audits()] == [crash_id]
+    assert crash_log.claim_resumed_audit(crash_id) is True
     # Simulate daemon dying mid-retry before update("done"): reloaded log marks it interrupted.
     after_second_crash = WebhookLog(crash_log_path)
     after_second_crash.mark_interrupted()
-    assert after_second_crash.claim_resumable_audits() == []
+    assert after_second_crash.resumable_audits() == []
     assert after_second_crash.view("github")["deliveries"][0]["result"] == "interrupted"
 
 
@@ -408,6 +408,104 @@ def test_resumed_pr_audit_shares_job_slot_limit_with_error_cycles(
     assert finished.wait(5)
     t.join(timeout=5)
     assert started.is_set()
+
+
+def test_audits_that_never_started_keep_their_retry_after_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = tmp_path / "webhooks.json"
+    log = WebhookLog(log_path)
+    ids = [
+        log.record(
+            "github",
+            "pull_request",
+            "queued",
+            f"PR #{pr}",
+            audit={
+                "base_sha": "a" * 40,
+                "head_sha": f"{pr:040x}",
+                "pr_number": pr,
+                "repo_full_name": "acme/shop",
+                "title": f"PR {pr}",
+            },
+        )
+        for pr in (10, 11, 12)
+    ]
+
+    # First restart: daemon crashes while PR #10 is running; PR #11 and #12 never got a slot.
+    first_restart = WebhookLog(log_path)
+    first_restart.mark_interrupted()
+    monkeypatch.setattr(api, "webhook_log", first_restart)
+    monkeypatch.setattr(api, "_wait_for_docker", lambda: None)
+
+    class SimulatedStop(BaseException):
+        pass
+
+    def crash_on_first(**kwargs: Any) -> str:
+        if kwargs["pr_number"] == 10:
+            raise SimulatedStop
+        return "ok"
+
+    monkeypatch.setattr(api, "_audit_pr_background", crash_on_first)
+    with pytest.raises(SimulatedStop):
+        api.resume_pending_audits()
+
+    # Second restart: PR #10 already used its retry, while PR #11 and #12 run.
+    second_restart = WebhookLog(log_path)
+    second_restart.mark_interrupted()
+    monkeypatch.setattr(api, "webhook_log", second_restart)
+    ran: list[int] = []
+    monkeypatch.setattr(
+        api, "_audit_pr_background", lambda **kw: ran.append(kw["pr_number"]) or "ok"
+    )
+
+    assert api.resume_pending_audits() == ids[1:]
+    assert ran == [11, 12]
+    results = {
+        item["id"]: item["result"] for item in WebhookLog(log_path).view("github")["deliveries"]
+    }
+    assert results == {ids[0]: "interrupted", ids[1]: "done", ids[2]: "done"}
+
+
+def test_old_interrupted_pr_audit_is_not_resumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    log_path = tmp_path / "webhooks.json"
+    log = WebhookLog(log_path)
+    old_id = log.record(
+        "github",
+        "pull_request",
+        "queued",
+        "PR #50",
+        audit={
+            "base_sha": "a" * 40,
+            "head_sha": "b" * 40,
+            "pr_number": 50,
+            "repo_full_name": "acme/shop",
+            "title": "Stale PR",
+        },
+    )
+    raw = json.loads(log_path.read_text(encoding="utf-8"))
+    raw[0]["at"] = (datetime.now(UTC) - timedelta(hours=30)).isoformat()
+    log_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    restarted = WebhookLog(log_path)
+    restarted.mark_interrupted()
+    ran: list[int] = []
+    monkeypatch.setattr(api, "webhook_log", restarted)
+    monkeypatch.setattr(api, "RESUME_MAX_AGE_HOURS", 24.0)
+    monkeypatch.setattr(
+        api, "_audit_pr_background", lambda **kw: ran.append(kw["pr_number"]) or "ok"
+    )
+
+    assert api.resume_pending_audits() == []
+    assert ran == []
+    [delivery] = WebhookLog(log_path).view("github")["deliveries"]
+    assert delivery["id"] == old_id
+    assert delivery["result"] == "ignored"
+    assert delivery["detail"] == "PR #50: não retomado (mais de 24 h)."
 
 
 def test_commit_already_in_the_repository_needs_no_fetch(tmp_path: Path) -> None:
